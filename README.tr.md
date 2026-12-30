@@ -1,0 +1,152 @@
+<h1 align="center">Neon Sector</h1>
+
+<p align="center"><b>Sınırdan ayrıl. Çizgiyi kapat. Sektörü al.</b><br>
+Tarayıcıda çalışan, bir ila dört pilotluk hızlı bir bölge kapma oyunu.</p>
+
+<p align="center"><a href="README.md">English</a> · <b>Türkçe</b></p>
+
+<p align="center">
+<a href="LICENSE"><img alt="Lisans: MIT" src="https://img.shields.io/badge/lisans-MIT-ffb13b"></a>
+<img alt="three.js ile yapıldı" src="https://img.shields.io/badge/three.js-WebGPU%20%2B%20WebGL%202-2f7ff0">
+<img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-7.1-3178c6">
+<img alt="Oyuncu: 1-4" src="https://img.shields.io/badge/oyuncu-1–4-e83cff">
+<a href="#katkıda-bulunma"><img alt="PR'lara açık" src="https://img.shields.io/badge/PR-bekliyoruz-3fb950"></a>
+</p>
+
+![Açılış ekranı: hangar pistinin üstünde Interceptor, altında süren bir maç](docs/hero.jpg)
+
+Gemin sınırda güvende, başka her yerde açıkta. Dışarı çık, düşman bölgesinde plazmadan bir çizgi çek ve sınıra geri dön: muhafızdan ayırdığın her yer senin olur.
+Çizgine senden önce bir şey değerse üzerinde sana doğru bir kıvılcım koşmaya başlar. O yetişmeden çizgiyi kapat.
+
+Neon Sector, *Volfied* (1989) oyununun kurallarına bir saygı duruşu. Evreni, gemileri, muhafızları, sesleri ve kodu ise özgün.
+
+**Geliştirmesi tamamen yapay zekâ ile yapıldı.** Kodu, 3B modelleri, shader'ları, ses efektlerini ve müziği bir insanın yönlendirmesiyle yapay zekâ hazırladı.
+
+## Öne çıkanlar
+
+- **Küçük kesik güvenli, büyük kesik kazançlı.** Sınırdan her ayrıldığında ne kadar ileri gideceğine sen karar verirsin.
+- **Beş sektör, beş muhafız.** Uzay istasyonu, bulutsu, asteroit kuşağı, güneş fırtınası ve kara delik. Her birinin muhafızı ve saldırıları farklı.
+- **Çevrimiçi co-op ve versus.** İki ila dört pilot, dört harfli oda kodu veya davet bağlantısı. Üyelik yok.
+- **Adil ağ altyapısı.** Maçı saniyede 60 adımla sunucu yürütür ve oyunculardan yalnızca girdi kabul eder. Kendi gemin anında tepki verir, bağlantısı kopanın yeri 12 saniye saklanır.
+- **WebGPU'nun sınırlarını zorlayan grafikler.** Ekran kartında 250.000'e kadar parçacık, ışık parlaması, yumuşak gölgeler ve canlı bir altıgen zemin. WebGPU olmayan tarayıcılarda WebGL 2 devreye girer.
+- **Koddan ve tek bir yazı tipinden başka indirilen bir şey yok.** Modeller, kaplamalar, efektler ve müzik oyun açılırken üretilir.
+- **Klavye, oyun kolu ve dokunmatik.**
+
+<table>
+<tr>
+<td width="74%"><img src="docs/hud.jpg" alt="Orbital Station: sektörün yarısı alınmış, Sentinel açık çizgiye ateş ediyor"></td>
+<td width="26%"><img src="docs/phone.jpg" alt="Solar Storm sektörü telefon düzeninde, dokunmatik kontrollerle"></td>
+</tr>
+</table>
+
+## Hızlı başlangıç
+
+[Node.js](https://nodejs.org) 20 veya üstü gerekli.
+
+```sh
+npm install
+npm run dev
+```
+
+Tarayıcıda <http://localhost:3000> adresini aç. İlk açılış, tarayıcı shader'ları derlediği için birkaç saniye daha uzun sürer.
+
+| Komut | Ne yapar |
+| --- | --- |
+| `npm run dev` | Oyunu ve sunucuyu canlı yenilemeyle açar |
+| `npm run build` | Tipleri denetler, siteyi ve sunucuyu `dist/` klasörüne derler |
+| `npm start` | Derlenen oyunu çalıştırır |
+| `npm test` | Kural, ağ ve otomatik kalite testlerini çalıştırır |
+
+Başka bir port için `PORT` değişkenini ayarla. WebGL 2'yi zorlamak için adresin sonuna `?webgl` ekle.
+
+**Arkadaşlarla oynamak.** Sunucuyu bir bilgisayar çalıştırır, diğerleri ekrana yazdığı `http://192.168.…` adresini açar. Tarayıcılar WebGPU'ya yalnızca `localhost` ve HTTPS üzerinde izin verir. Bu yüzden düz adresten girenler aynı oyunu WebGL 2 ile oynar. Herkes WebGPU kullansın istersen sunucuyu HTTPS arkasına koy.
+
+## Nasıl oynanır
+
+Oyunun arayüzü İngilizce.
+
+| | Klavye | Oyun kolu | Dokunmatik |
+| --- | --- | --- | --- |
+| Hareket | Ok tuşları veya `WASD` | Çubuk veya yön tuşları | Sol başparmak |
+| Kes | `Space`, `Shift`, `J` veya `Enter` basılı tut | `A`, `RB` veya `RT` | **CUT** |
+| Duraklat | `Esc` veya `P` | Start | Duraklat simgesi |
+| İstatistikler | `F3` | | |
+
+- Sınırdan ayrılmak için **kes** tuşunu basılı tut, bölgeyi almak için çizgiyi sağlam zeminde kapat.
+- Sınır seni yalnızca kalkanın bitene kadar korur: 55 saniye. Çizgi çekerken aldığın her darbe bir gemiye mal olur.
+- Küçük düşmanları aldığın bölgenin içine hapsedersen yok olurlar, kapsülleri hapsedersen toplarsın.
+- Sektörün % 75–80'ini alınca muhafız yok olur ve sıradaki sektöre geçersin.
+
+**Co-op** modunda bölge ortaktır. Gemisi biten pilot sonraki sektörde bir gemiyle geri döner.
+**Versus** üç dakika ya da alanın % 88'i alınana kadar sürer. En çok bölgesi olan kazanır. Rakibi çevrelersen yok olur, açık çizgisine değersen çizgisi tutuşur.
+
+| Kapsül | Etkisi |
+| --- | --- |
+| Overdrive | 12 saniye daha yüksek hız |
+| Shield | Kalkanı doldurur |
+| Stasis | Muhafızı, küçük düşmanları ve atışlarını 5 saniye dondurur |
+| Lance | Gemin 10 saniye ateş eder |
+| Nova | Küçük düşmanları ve gelen atışları yok eder |
+| Extra Ship | Bir gemi daha |
+
+### Pilotlar
+
+Dördü de aynı şekilde uçar, beğendiğini seç.
+
+| <img src="docs/pilots/interceptor.jpg" alt="" width="200"> | <img src="docs/pilots/phantom.jpg" alt="" width="200"> | <img src="docs/pilots/viper.jpg" alt="" width="200"> | <img src="docs/pilots/titan.jpg" alt="" width="200"> |
+| :---: | :---: | :---: | :---: |
+| **Interceptor** | **Phantom** | **Viper** | **Titan** |
+
+### Muhafızlar
+
+| | Muhafız | Sektör | Nelere dikkat etmeli |
+| :---: | --- | --- | --- |
+| <img src="docs/guardians/sentinel.jpg" alt="" width="150"> | **The Sentinel** | Orbital Station | Nişanlı atışlar, ardından alanı süpüren bir lazer |
+| <img src="docs/guardians/abyss.jpg" alt="" width="150"> | **The Abyss** | Nebula | Yaklaşınca savrulan dokunaçlar ve halka hâlinde yayılan küreler |
+| <img src="docs/guardians/colossus.jpg" alt="" width="150"> | **The Colossus** | Asteroid Field | Omuz topları ve sınırdan ayrılana doğru hücum |
+| <img src="docs/guardians/serpent.jpg" alt="" width="150"> | **The Serpent** | Solar Storm | Alev nefesi ve değdiği her çizgiyi yakan uzun bir gövde |
+| <img src="docs/guardians/overlord.jpg" alt="" width="150"> | **The Overlord** | Black Hole | Üç ayrı biçim, dronlar ve genişleyen bir halka |
+
+![Nebula sektörü: alanın üçte biri alınmış, kalanını Abyss koruyor](docs/nebula.jpg)
+
+## Kaputun altında
+
+Simülasyon belirlenimcidir, saniyede sabit 60 adımla çalışır ve çizimden habersizdir. Sunucu, istemci ve testler aynı simülasyonu kullanır.
+
+| Yol | İçerik |
+| --- | --- |
+| `shared` | Kurallar, muhafızlar, otomatik pilot ve ikili ağ biçimi |
+| `server` | Express, Socket.IO, odalar ve sunucunun yürüttüğü maçlar |
+| `client/src/gfx` | three.js sahnesi, kodla üretilen modeller, TSL shader'ları, compute parçacıkları, son işleme |
+| `client/src/game` | Yerel ve çevrimiçi oturumlar, öngörü ve ara değerleme |
+| `client/src/ui` | Menüler, oyun içi arayüz, dokunmatik kontroller ve `F3` paneli |
+| `client/src/audio` | Sentezlenen efektler ve müzik |
+| `tests` | Simülasyon, ağ ve otomatik kalite |
+
+Kurcalamaya başlamak için iyi yerler: hızlar ve süreler [`shared/constants.ts`](shared/constants.ts), sektörler [`shared/levels.ts`](shared/levels.ts), muhafız saldırıları [`shared/bosses.ts`](shared/bosses.ts).
+
+- Sunucu saniyede 30 anlık görüntü yollar. Parçacıklar her oyuncunun kendi bilgisayarında kalır.
+- Alınan zemin doğrudan simülasyonun ızgarasından çizilir. Yani ekranda gördüğün neyse sayılan da odur.
+- **Auto** kalite önce çözünürlüğü, ancak ondan sonra kalite düzeyini düşürür.
+- Safari, WebGPU bağlamı açılmadan önce ekrana boyanmış bir tuvali hiç göstermez. Bu yüzden tuvali sayfaya [`engine.ts`](client/src/gfx/engine.ts) kendisi ekler.
+
+## Durum
+
+Baştan sona oynanabilir: tek kişilik veya co-op beş sektör, ayrıca versus. Üyelik, eşleştirme ve çevrimiçi skor tablosu yok.
+Mac'te Chrome'da ve Safari'nin motorunda, çevrimiçi iki oyuncuyla denendi. Firefox, gerçek telefonlar, oyun kolları ve dört kişilik maçlar henüz denenmedi; bildirimlerini bekliyoruz.
+
+## Katkıda bulunma
+
+Bütün pull request'lere açığız: hata düzeltmesi, denge ayarı, yeni muhafız, yeni sektör, çeviri, ne olursa.
+
+1. Depoyu fork'la ve bir dal aç.
+2. Değişikliğini yap, sonra `npm test` ve `npm run build` çalıştır.
+3. Pull request aç ve neyin değiştiğini yaz. Değişiklik oyunda görünüyorsa ekran görüntüsü eklemen işimizi kolaylaştırır.
+
+Kaplama, ses veya yazı tipi ekliyorsan yalnızca açık lisanslı olanları kullan (CC0, kamu malı, OFL veya MIT) ve [CREDITS.md](CREDITS.md) dosyasına yaz. *Volfied* oyununun kendisinden alınmış hiçbir şey ekleme lütfen.
+
+## Lisans
+
+Kod ve özgün içerik [MIT Lisansı](LICENSE) ile yayımlanır. Üçüncü taraf paketler ve yazı tipi kendi açık lisanslarını korur; listesi [CREDITS.md](CREDITS.md) dosyasında.
+
+Neon Sector bağımsız ve ticari olmayan bir hayran projesidir. *Volfied* oyununun hak sahipleriyle bağlantısı yoktur ve onlar tarafından onaylanmamıştır.
