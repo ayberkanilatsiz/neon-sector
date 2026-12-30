@@ -3,6 +3,8 @@
 <p align="center"><b>Leave the border. Close the line. Take the sector.</b><br>
 A fast territory-capture arcade game for one to four pilots, in the browser.</p>
 
+<h3 align="center"><a href="https://neonsector.monkeysteam.com">▶ Play now in your browser</a></h3>
+
 <p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a></p>
 
 <p align="center">

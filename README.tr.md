@@ -3,6 +3,8 @@
 <p align="center"><b>Sınırdan ayrıl. Çizgiyi kapat. Sektörü al.</b><br>
 Tarayıcıda çalışan, bir ila dört pilotluk hızlı bir bölge kapma oyunu.</p>
 
+<h3 align="center"><a href="https://neonsector.monkeysteam.com">▶ Tarayıcında hemen oyna</a></h3>
+
 <p align="center"><a href="README.md">English</a> · <b>Türkçe</b></p>
 
 <p align="center">
