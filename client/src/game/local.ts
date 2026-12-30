@@ -1,9 +1,10 @@
-import { DT, TICK_RATE } from '../../../shared/constants.ts';
+import { DT, MAX_SEGMENTS, TICK_RATE } from '../../../shared/constants.ts';
+import { MAX_GUARDIANS } from '../../../shared/difficulty.ts';
 import { moverX, moverY, type Mover } from '../../../shared/grid.ts';
-import type { Input, PlayerState, SimEvent } from '../../../shared/types.ts';
+import type { Boss, Input, PlayerState, SimEvent } from '../../../shared/types.ts';
 import { GRID_W } from '../../../shared/constants.ts';
 import { World, type WorldOptions } from '../../../shared/world.ts';
-import { MAX_TRAIL_POINTS, createView, type PlayerView, type Session, type View } from './view.ts';
+import { MAX_TRAIL_POINTS, createView, type BossView, type PlayerView, type Session, type View } from './view.ts';
 
 /** Turn a cell-by-cell trail into its corner points, ending at (x, y). */
 export function writeTrail(v: PlayerView, ox: number, oy: number, trail: number[], x: number, y: number): void {
@@ -45,7 +46,7 @@ export class LocalSession implements Session {
   readonly view: View = createView();
   private acc = 0;
   private queue: SimEvent[] = [];
-  private prev = { px: [0, 0, 0, 0], py: [0, 0, 0, 0], ex: new Float32Array(64), ey: new Float32Array(64), eid: new Int32Array(64), bx: 0, by: 0, sx: new Float32Array(16), sy: new Float32Array(16) };
+  private prev = { px: [0, 0, 0, 0], py: [0, 0, 0, 0], ex: new Float32Array(64), ey: new Float32Array(64), eid: new Int32Array(64), boss: Array.from({ length: MAX_GUARDIANS }, () => ({ x: 0, y: 0, sx: new Float32Array(MAX_SEGMENTS), sy: new Float32Array(MAX_SEGMENTS) })) };
   /** Lets the title screen and tests steer the ship instead of the human. */
   driver: ((w: World, out: Input) => void) | null = null;
   paused = false;
@@ -53,6 +54,7 @@ export class LocalSession implements Session {
   constructor(opts: WorldOptions) {
     this.world = new World(opts);
     this.view.mode = opts.mode;
+    this.view.difficulty = this.world.difficulty;
     this.view.self = opts.players[0].slot;
     this.remember();
     this.sync(1);
@@ -96,11 +98,14 @@ export class LocalSession implements Session {
       q.ey[i] = w.enemies[i].y;
       q.eid[i] = w.enemies[i].active ? w.enemies[i].id : -1;
     }
-    q.bx = w.boss.x;
-    q.by = w.boss.y;
-    for (let i = 0; i < w.boss.segX.length; i++) {
-      q.sx[i] = w.boss.segX[i];
-      q.sy[i] = w.boss.segY[i];
+    for (const b of w.bosses) {
+      const o = q.boss[b.slot];
+      o.x = b.x;
+      o.y = b.y;
+      for (let i = 0; i < b.segX.length; i++) {
+        o.sx[i] = b.segX[i];
+        o.sy[i] = b.segY[i];
+      }
     }
   }
 
@@ -143,12 +148,20 @@ export class LocalSession implements Session {
       d.owner = s.owner;
     }
     for (let i = 0; i < w.powers.length; i++) Object.assign(v.powers[i], w.powers[i]);
-    const b = w.boss, o = v.boss;
-    const jump = Math.abs(b.x - q.bx) + Math.abs(b.y - q.by) > 6;
+    for (let i = 0; i < v.bosses.length; i++) {
+      v.bosses[i].active = i < w.bosses.length;
+      if (i < w.bosses.length) this.syncBoss(w.bosses[i], v.bosses[i], t);
+      else v.bosses[i].alive = false;
+    }
+  }
+
+  private syncBoss(b: Boss, o: BossView, t: number): void {
+    const q = this.prev.boss[b.slot];
+    const jump = Math.abs(b.x - q.x) + Math.abs(b.y - q.y) > 6;
     o.kind = b.kind;
     o.alive = b.alive;
-    o.x = jump ? b.x : q.bx + (b.x - q.bx) * t;
-    o.y = jump ? b.y : q.by + (b.y - q.by) * t;
+    o.x = jump ? b.x : q.x + (b.x - q.x) * t;
+    o.y = jump ? b.y : q.y + (b.y - q.y) * t;
     o.a = b.a;
     o.r = b.r;
     o.r0 = b.r0;

@@ -42,7 +42,7 @@ export class Sound {
   private lowT = 0;
   private combo = 0;
   private comboT = 0;
-  private bossState = -1;
+  private bossState = [-1, -1, -1];
   private tick = 0;
   private track = -1;
   private lastFire = 0;
@@ -280,6 +280,13 @@ export class Sound {
         this.boom(0.7, 0, 0.7);
         break;
       case 'bossDie':
+        if (!e.last) {
+          // An escort: one hard crack and a short fall, the fight goes on.
+          this.boom(e.bonus ? 1 : 0.5, 0, 0.6);
+          this.tone({ type: 'sawtooth', f: 520, to: 60, dur: 0.8, gain: 0.14, cut: 2600, cutTo: 300, wet: 0.4 });
+          if (e.bonus && e.p === v.self) [0, 7, 12].forEach((s, i) => this.tone({ type: 'triangle', f: 440 * 2 ** (s / 12), dur: 0.4, gain: 0.1, at: 0.15 + i * 0.09, wet: 0.5 }));
+          break;
+        }
         // Eight stages, matching the visuals: cracks, charge, silence, then everything.
         this.tunes?.dip(4, 240);
         for (let i = 0; i < 7; i++) {
@@ -382,13 +389,17 @@ export class Sound {
       }
     } else this.lowT = 0;
 
-    const b = v.boss;
-    const hot = b.alive && v.phase === Phase.Play && v.freeze === 0;
-    if (b.state !== this.bossState) {
-      this.bossState = b.state;
-      if (hot) this.bossCue(b.state);
-    }
-    set(L.beam.gain, hot && b.state === BossState.Beam ? 0.13 : 0, 0.05);
+    const hot = v.phase === Phase.Play && v.freeze === 0;
+    let beam = false;
+    v.bosses.forEach((b, i) => {
+      if (!b.active) return;
+      if (b.state !== this.bossState[i]) {
+        this.bossState[i] = b.state;
+        if (hot && b.alive) this.bossCue(b.state);
+      }
+      if (hot && b.alive && b.state === BossState.Beam) beam = true;
+    });
+    set(L.beam.gain, beam ? 0.13 : 0, 0.05);
     set(L.beamO.frequency, 62 + Math.sin(t * 9) * 5, 0.02);
     const progress = v.target > 0 ? v.pct / v.target : 0;
     const danger = p.spark >= 0 ? 1 : p.cutting ? 0.4 + len * 0.4 : 0;

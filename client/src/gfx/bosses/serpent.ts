@@ -1,4 +1,4 @@
-import { Color, CylinderGeometry, Group, Quaternion, SphereGeometry, type Mesh } from 'three/webgpu';
+import { Color, CylinderGeometry, Group, Quaternion, SphereGeometry, Vector3, type Mesh } from 'three/webgpu';
 import { MAX_SEGMENTS } from '../../../../shared/constants.ts';
 import { segmentRadius } from '../../../../shared/bosses.ts';
 import { BossState } from '../../../../shared/types.ts';
@@ -19,13 +19,14 @@ const HORN = surf(0xc9b48a, 0.5, 0.36);
 /** Radius the vertebra is modelled at. */
 const SEG_R = 0.675;
 const _e = new Emit();
+const _z = new Vector3(0, 0, 1);
 
 /** BOSS 04: a segmented star dragon. Forward is -Z in model space. */
 export class Serpent extends BossModel {
   private head = new Group();
   private jaws: Mesh[] = [];
   private mane: { m: Mesh; a: number }[] = [];
-  private segs: Mesh[] = [];
+  private segs: Scatter;
   private links: Scatter;
   private throat: Mesh;
   private gape = 0;
@@ -101,8 +102,8 @@ export class Serpent extends BossModel {
     });
     v.plate([[-0.05, -0.3], [0.05, -0.3], [0.07, 0.1], [0, 0.42], [-0.07, 0.1]], 0.1, HORN, { p: [0, 0.44, 0], r: [0.1, 0, 0] }, 0.03);
     v.bar(0.024, 0.03, 0.5, glow(GOLD, 3.6), { p: [0, 0.505, 0], r: [0.1, 0, 0] });
-    const vg = v.build();
-    for (let i = 0; i < MAX_SEGMENTS; i++) this.segs.push(this.part(vg));
+    this.segs = this.scatter(v.build(), MAX_SEGMENTS);
+    this.segs.mesh.userData.wave = 1;
 
     // Plasma that holds the vertebrae together.
     const beam = new CylinderGeometry(0.17, 0.17, 1, 10, 1, true).rotateX(Math.PI / 2);
@@ -133,26 +134,23 @@ export class Serpent extends BossModel {
     }
 
     // The nose of the head sits at the hit circle's front; the first vertebra tucks under the mane.
-    const L = this.links;
+    const L = this.links, V = this.segs;
     const X = this.root.position.x, Z = this.root.position.z;
     let px = -Math.cos(b.a) * 0.42, py = 0.5, pz = -Math.sin(b.a) * 0.42;
     for (let i = 0; i < MAX_SEGMENTS; i++) {
-      const m = this.segs[i];
-      m.visible = i < b.segs;
       if (i >= b.segs) {
         L.scl[i].setScalar(0.0001);
+        V.scl[i].setScalar(0.0001);
         continue;
       }
       const x = (wx(b.segX[i]) - X) / S, z = (wz(b.segY[i]) - Z) / S;
       const y = 0.52 + Math.sin(t * 3 - i * 0.62) * 0.07;
       const dx = px - x, dy = py - y, dz = pz - z;
       const l = Math.max(0.01, Math.hypot(dx, dy, dz));
-      const r = (segmentRadius(i, b.segs) * CELL) / SEG_R / S;
-      m.position.set(x, y, z);
-      aimQuat(m.quaternion, dx, dy, dz);
-      m.rotateZ(Math.sin(t * 2.2 - i * 0.5) * 0.12);
-      m.scale.set(r, r, Math.max(r, 0.82 / S) * (1 - this.heat * 0.12));
-      m.userData.glow *= 0.65 + 0.8 * Math.pow(Math.sin(t * 5 - i * 0.7) * 0.5 + 0.5, 4);
+      const r = (segmentRadius(i, b.segs) * this.ctx.scale * CELL) / SEG_R / S;
+      V.pos[i].set(x, y, z);
+      aimQuat(V.quat[i], dx, dy, dz).multiply(this.q.setFromAxisAngle(_z, Math.sin(t * 2.2 - i * 0.5) * 0.12));
+      V.scl[i].set(r, r, Math.max(r, (0.82 * this.ctx.scale) / S) * (1 - this.heat * 0.12));
       L.pos[i].set((x + px) / 2, (y + py) / 2, (z + pz) / 2);
       L.quat[i].copy(aimQuat(this.q, dx, dy, dz));
       L.scl[i].set(r * 1.15, r * 1.15, l * 0.6);
@@ -161,11 +159,12 @@ export class Serpent extends BossModel {
       pz = z;
     }
     L.flush();
+    V.flush();
     L.mesh.userData.heat = this.heat;
 
     if (breath && dt > 0) {
       const e = _e.reset();
-      e.count = 46;
+      e.count = 46 * this.ctx.scale;
       const c = Math.cos(b.a), s = Math.sin(b.a);
       e.x = e.x2 = X + c * b.r * CELL * 0.8;
       e.z = e.z2 = Z + s * b.r * CELL * 0.8;
@@ -187,9 +186,9 @@ export class Serpent extends BossModel {
     }
   }
 
-  override kill(): void {
+  override kill(last?: boolean): void {
     this.links.mesh.visible = false;
-    super.kill();
+    super.kill(last);
   }
 
   override dispose(): void {

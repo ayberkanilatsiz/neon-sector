@@ -5,42 +5,77 @@ import { BossKind, BossState, EnemyKind, ShotKind, type Boss, type PlayerState }
 import type { World } from './world.ts';
 
 const RADIUS = [10, 10.6, 11, 5.4, 11.4];
+const ESCORT_BEAM = 44;
 const sec = (s: number) => Math.round(s * TICK_RATE);
 
-export function createBoss(kind: BossKind): Boss {
+export function createBoss(kind: BossKind, slot: number, x: number, y: number, scale = 1): Boss {
+  const r = RADIUS[kind] * scale;
   const b: Boss = {
-    kind, alive: true, x: 0, y: 0, vx: 0, vy: 0, a: 0, r: RADIUS[kind], r0: RADIUS[kind],
+    kind, slot, scale, alive: true, x, y, vx: 0, vy: 0, a: 0, r, r0: r,
     state: BossState.Drift, st: 0, left: sec(2.5), phase: 0, cd: 0, next: 0, beamA: 0, beamLen: 0, beamDir: 1,
     field: 0, stun: 0, target: -1, segX: [], segY: [], segs: 0,
   };
   if (kind === BossKind.Serpent) {
     b.segs = 12;
     for (let i = 0; i < MAX_SEGMENTS; i++) {
-      b.segX.push(84 - i * 0.5);
-      b.segY.push(48);
+      b.segX.push(x - i * 0.5);
+      b.segY.push(y);
     }
   }
   return b;
 }
 
-/** Collision radius of a Serpent body segment; the renderer sizes its plates from this. */
+/** Collision radius of a full-size Serpent body segment; the renderer sizes its plates from this. */
 export const segmentRadius = (i: number, n: number) => 2.7 - 1.5 * (i / Math.max(1, n));
 
-function enter(w: World, state: BossState, seconds: number): void {
-  const b = w.boss;
+function enter(w: World, b: Boss, state: BossState, seconds: number): void {
   b.state = state;
   b.st = 0;
   b.left = Math.max(1, sec(seconds));
-  w.events.push({ t: 'boss', state, x: b.x, y: b.y });
+  w.events.push({ t: 'boss', i: b.slot, state, x: b.x, y: b.y });
 }
 
 const aimAt = (b: Boss, p: PlayerState) => datan2(moverY(p) - b.y, moverX(p) - b.x);
 
-export function updateBoss(w: World): void {
-  const b = w.boss;
-  if (!b.alive) return;
+export function updateBosses(w: World): void {
+  for (const b of w.bosses) if (b.alive) updateBoss(w, b);
+  if (w.bosses.length > 1) spread(w);
+}
+
+/** Enough of the others are busy attacking for this one to hold back. */
+function crowded(w: World, b: Boss): boolean {
+  let n = 0;
+  for (const o of w.bosses) if (o !== b && o.alive && o.state !== BossState.Drift) n++;
+  return n >= w.rules.attackers;
+}
+
+/** Guardians that drift into each other slide apart instead of merging into one shape. */
+function spread(w: World): void {
+  const all = w.bosses;
+  for (let i = 0; i < all.length; i++) {
+    for (let j = i + 1; j < all.length; j++) {
+      const a = all[i], b = all[j];
+      if (!a.alive || !b.alive) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      const over = (a.r + b.r) * 1.1 - d;
+      if (over <= 0) continue;
+      const push = Math.min(0.24, over * 0.08) / Math.max(d, 0.01);
+      nudge(w, a, -dx * push, -dy * push);
+      nudge(w, b, dx * push, dy * push);
+    }
+  }
+}
+function nudge(w: World, b: Boss, x: number, y: number): void {
+  if (w.grid.ownerAt(b.x + x, b.y + y) !== EMPTY) return;
+  b.x += x;
+  b.y += y;
+}
+
+function updateBoss(w: World, b: Boss): void {
   b.st++;
   b.left--;
+  if (b.left <= 0 && b.state === BossState.Drift && crowded(w, b)) b.left = sec(0.25);
   if (b.stun > 0) b.stun--;
 
   // Shrinking territory folds the armour inwards; the hitbox follows exactly.
@@ -82,12 +117,13 @@ function brake(w: World, b: Boss): void {
   w.moveBody(b, b.r * 0.8);
 }
 
-/** Walk a beam from the boss until it meets solid ground, burning whatever it crosses. */
+/** Walk a beam from the boss until it meets solid ground, burning whatever it crosses. An escort's fades out sooner. */
 function castBeam(w: World, b: Boss, angle: number, hurt: boolean): number {
   const dx = dcos(angle);
   const dy = dsin(angle);
+  const far = b.slot === 0 ? 220 : ESCORT_BEAM;
   let d = b.r * 0.6;
-  while (d < 220) {
+  while (d < far) {
     const x = b.x + dx * d;
     const y = b.y + dy * d;
     if (w.grid.ownerAt(x, y) !== EMPTY) break;
@@ -106,19 +142,19 @@ function sentinel(w: World, b: Boss): void {
       if (b.left <= 0) {
         b.next++;
         const p = w.prey(b.x, b.y, false);
-        if (!p) return enter(w, BossState.Drift, 1);
+        if (!p) return enter(w, b, BossState.Drift, 1);
         if (b.next % 3 === 0) {
           b.beamDir = w.rng.sign();
           b.beamA = aimAt(b, p) - b.beamDir * 0.95;
-          enter(w, BossState.BeamCharge, 1.1);
-        } else enter(w, BossState.Aim, 0.55);
+          enter(w, b, BossState.BeamCharge, 1.1);
+        } else enter(w, b, BossState.Aim, 0.55);
       }
       break;
     case BossState.Aim:
       brake(w, b);
       if (b.left <= 0) {
         b.cd = 0;
-        enter(w, BossState.Fire, 0.75);
+        enter(w, b, BossState.Fire, 0.75);
       }
       break;
     case BossState.Fire: {
@@ -130,13 +166,13 @@ function sentinel(w: World, b: Boss): void {
           w.fire(ShotKind.Bolt, b.x + dcos(a) * b.r, b.y + dsin(a) * b.r, a, 25 * w.pace);
         }
       }
-      if (b.left <= 0) enter(w, BossState.Drift, w.rng.range(2, 3.4) / k);
+      if (b.left <= 0) enter(w, b, BossState.Drift, w.rng.range(2, 3.4) / k);
       break;
     }
     case BossState.BeamCharge:
       brake(w, b);
       b.beamLen = castBeam(w, b, b.beamA, false);
-      if (b.left <= 0) enter(w, BossState.Beam, 2.2);
+      if (b.left <= 0) enter(w, b, BossState.Beam, 2.2);
       break;
     case BossState.Beam:
       brake(w, b);
@@ -144,7 +180,7 @@ function sentinel(w: World, b: Boss): void {
       b.beamLen = castBeam(w, b, b.beamA, true);
       if (b.left <= 0) {
         b.beamLen = 0;
-        enter(w, BossState.Drift, w.rng.range(2.4, 3.6) / k);
+        enter(w, b, BossState.Drift, w.rng.range(2.4, 3.6) / k);
       }
       break;
   }
@@ -172,13 +208,13 @@ function abyss(w: World, b: Boss): void {
       jet();
       const near = w.prey(b.x, b.y, true);
       const close = near && (moverX(near) - b.x) ** 2 + (moverY(near) - b.y) ** 2 < (b.r * 3) ** 2;
-      if (b.left <= 0 || (close && b.st > sec(1.4))) enter(w, close || w.rng.next() < 0.45 ? BossState.LashCharge : BossState.Aim, close ? 0.85 : 0.7);
+      if (b.left <= 0 || (close && b.st > sec(1.4))) enter(w, b, close || w.rng.next() < 0.45 ? BossState.LashCharge : BossState.Aim, close ? 0.85 : 0.7);
       break;
     }
     case BossState.LashCharge:
       brake(w, b);
       b.field = b.r;
-      if (b.left <= 0) enter(w, BossState.Lash, 1.1);
+      if (b.left <= 0) enter(w, b, BossState.Lash, 1.1);
       break;
     case BossState.Lash: {
       brake(w, b);
@@ -188,7 +224,7 @@ function abyss(w: World, b: Boss): void {
       b.field = b.r * (1 + 1.25 * clamp(f, 0, 1));
       if (b.left <= 0) {
         b.field = 0;
-        enter(w, BossState.Drift, w.rng.range(2.2, 3.6) / k);
+        enter(w, b, BossState.Drift, w.rng.range(2.2, 3.6) / k);
       }
       break;
     }
@@ -202,7 +238,7 @@ function abyss(w: World, b: Boss): void {
           const a = o + (i / n) * TAU;
           w.fire(ShotKind.Orb, b.x + dcos(a) * b.r, b.y + dsin(a) * b.r, a, 18 * w.pace);
         }
-        enter(w, BossState.Drift, w.rng.range(2.4, 3.8) / k);
+        enter(w, b, BossState.Drift, w.rng.range(2.4, 3.8) / k);
       }
       break;
   }
@@ -229,14 +265,14 @@ function colossus(w: World, b: Boss): void {
         if (out && b.next % 2 === 0) {
           b.target = out.slot;
           b.beamA = aimAt(b, out);
-          enter(w, BossState.DashCharge, 0.9);
-        } else enter(w, BossState.Aim, 0.6);
+          enter(w, b, BossState.DashCharge, 0.9);
+        } else enter(w, b, BossState.Aim, 0.6);
       }
       break;
     }
     case BossState.Aim:
       brake(w, b);
-      if (b.left <= 0) enter(w, BossState.Fire, 1.3);
+      if (b.left <= 0) enter(w, b, BossState.Fire, 1.3);
       break;
     case BossState.Fire: {
       brake(w, b);
@@ -249,7 +285,7 @@ function colossus(w: World, b: Boss): void {
         const my = b.y + dsin(b.a) * b.r * 0.55 + dcos(b.a) * b.r * 0.62 * side;
         w.fire(ShotKind.Shell, mx, my, datan2(moverY(p) - my, moverX(p) - mx), 19 * w.pace);
       }
-      if (b.left <= 0) enter(w, BossState.Drift, w.rng.range(2, 3.2) / k);
+      if (b.left <= 0) enter(w, b, BossState.Drift, w.rng.range(2, 3.2) / k);
       break;
     }
     case BossState.DashCharge: {
@@ -260,7 +296,7 @@ function colossus(w: World, b: Boss): void {
       if (b.left <= 0) {
         b.vx = dcos(b.beamA) * 46;
         b.vy = dsin(b.beamA) * 46;
-        enter(w, BossState.Dash, 1.4);
+        enter(w, b, BossState.Dash, 1.4);
       }
       break;
     }
@@ -272,7 +308,7 @@ function colossus(w: World, b: Boss): void {
           const a = b.a + (i / 10) * TAU;
           w.fire(ShotKind.Orb, b.x + dcos(a) * b.r, b.y + dsin(a) * b.r, a, 15 * w.pace);
         }
-        enter(w, BossState.Drift, w.rng.range(2.4, 3.4) / k);
+        enter(w, b, BossState.Drift, w.rng.range(2.4, 3.4) / k);
       }
       break;
   }
@@ -295,8 +331,8 @@ function serpent(w: World, b: Boss): void {
         const p = w.prey(b.x, b.y, false);
         if (p) {
           b.target = p.slot;
-          enter(w, BossState.Aim, 0.75);
-        } else enter(w, BossState.Drift, 1);
+          enter(w, b, BossState.Aim, 0.75);
+        } else enter(w, b, BossState.Drift, 1);
       }
       break;
     case BossState.Aim: {
@@ -304,7 +340,7 @@ function serpent(w: World, b: Boss): void {
       if (p) b.beamA = aimAt(b, p);
       speed *= 0.5;
       turn = 3.4;
-      if (b.left <= 0) enter(w, BossState.Breath, 1.25);
+      if (b.left <= 0) enter(w, b, BossState.Breath, 1.25);
       break;
     }
     case BossState.Breath: {
@@ -316,7 +352,7 @@ function serpent(w: World, b: Boss): void {
         const a = b.a + w.rng.range(-0.24, 0.24);
         w.fire(ShotKind.Flame, b.x + dcos(b.a) * b.r, b.y + dsin(b.a) * b.r, a, w.rng.range(27, 35));
       }
-      if (b.left <= 0) enter(w, BossState.Drift, w.rng.range(2.6, 4.2) / k);
+      if (b.left <= 0) enter(w, b, BossState.Drift, w.rng.range(2.6, 4.2) / k);
       break;
     }
   }
@@ -334,7 +370,7 @@ function serpent(w: World, b: Boss): void {
   let px = b.x;
   let py = b.y;
   for (let i = 0; i < b.segs; i++) {
-    const gap = i === 0 ? 4.4 : 3.7;
+    const gap = (i === 0 ? 4.4 : 3.7) * b.scale;
     const dx = b.segX[i] - px;
     const dy = b.segY[i] - py;
     const d = Math.sqrt(dx * dx + dy * dy);
@@ -348,7 +384,7 @@ function serpent(w: World, b: Boss): void {
     }
     px = b.segX[i];
     py = b.segY[i];
-    w.hazard(px, py, segmentRadius(i, b.segs));
+    w.hazard(px, py, segmentRadius(i, b.segs) * b.scale);
   }
   for (let i = b.segs; i < MAX_SEGMENTS; i++) {
     b.segX[i] = px;
@@ -363,8 +399,8 @@ function overlord(w: World, b: Boss): void {
   if (phase > b.phase && b.state !== BossState.Transform) {
     b.phase = phase;
     b.field = 0;
-    enter(w, BossState.Transform, 1.6);
-    w.events.push({ t: 'bossPhase', phase, x: b.x, y: b.y });
+    enter(w, b, BossState.Transform, 1.6);
+    w.events.push({ t: 'bossPhase', i: b.slot, phase, x: b.x, y: b.y });
     return;
   }
 
@@ -387,12 +423,10 @@ function overlord(w: World, b: Boss): void {
       if (b.left <= 0) {
         for (const e of w.enemies) {
           if (!e.active || e.orbit < 0) continue;
-          e.orbit = -1;
-          e.vx = dcos(e.a) * 14;
-          e.vy = dsin(e.a) * 14;
+          w.release(e);
           w.settle(e);
         }
-        enter(w, BossState.Drift, 1);
+        enter(w, b, BossState.Drift, 1);
       }
       break;
     case BossState.Drift:
@@ -400,16 +434,16 @@ function overlord(w: World, b: Boss): void {
       if (b.left <= 0) {
         b.next++;
         const pick = b.next % 3;
-        if (b.phase === 0) enter(w, pick === 2 ? BossState.Aim : BossState.Fire, pick === 2 ? 0.6 : 1.2);
-        else if (pick === 0) enter(w, BossState.FieldCharge, 1.2);
-        else if (pick === 1) enter(w, BossState.Fire, b.phase === 2 ? 2.2 : 1.5);
+        if (b.phase === 0) enter(w, b, pick === 2 ? BossState.Aim : BossState.Fire, pick === 2 ? 0.6 : 1.2);
+        else if (pick === 0) enter(w, b, BossState.FieldCharge, 1.2);
+        else if (pick === 1) enter(w, b, BossState.Fire, b.phase === 2 ? 2.2 : 1.5);
         else if (b.phase === 2) {
           const p = w.prey(b.x, b.y, false);
           b.beamA = p ? aimAt(b, p) : 0;
-          enter(w, BossState.DashCharge, 0.8);
+          enter(w, b, BossState.DashCharge, 0.8);
         } else {
           w.spawnEnemy(EnemyKind.Drone, b.x, b.y, w.rng.range(0, TAU));
-          enter(w, BossState.Aim, 0.6);
+          enter(w, b, BossState.Aim, 0.6);
         }
       }
       break;
@@ -421,7 +455,7 @@ function overlord(w: World, b: Boss): void {
           const a = b.a + (i / n) * TAU;
           w.fire(ShotKind.Orb, b.x + dcos(a) * b.r, b.y + dsin(a) * b.r, a, 14 * w.pace);
         }
-        enter(w, BossState.Drift, w.rng.range(2, 3) / k);
+        enter(w, b, BossState.Drift, w.rng.range(2, 3) / k);
       }
       break;
     case BossState.Fire: {
@@ -434,14 +468,14 @@ function overlord(w: World, b: Boss): void {
           w.fire(ShotKind.Bolt, b.x + dcos(a) * b.r, b.y + dsin(a) * b.r, a, 21 * w.pace);
         }
       }
-      if (b.left <= 0) enter(w, BossState.Drift, w.rng.range(1.8, 2.8) / k);
+      if (b.left <= 0) enter(w, b, BossState.Drift, w.rng.range(1.8, 2.8) / k);
       break;
     }
     case BossState.FieldCharge:
       brake(w, b);
       if (b.left <= 0) {
         b.field = b.r;
-        enter(w, BossState.Drift, w.rng.range(2.2, 3) / k);
+        enter(w, b, BossState.Drift, w.rng.range(2.2, 3) / k);
       }
       break;
     case BossState.DashCharge:
@@ -449,14 +483,14 @@ function overlord(w: World, b: Boss): void {
       if (b.left <= 0) {
         b.vx = dcos(b.beamA) * 42;
         b.vy = dsin(b.beamA) * 42;
-        enter(w, BossState.Dash, 1.1);
+        enter(w, b, BossState.Dash, 1.1);
       }
       break;
     case BossState.Dash:
       if (w.moveBody(b, b.r * 0.75) || b.left <= 0) {
         b.vx *= 0.2;
         b.vy *= 0.2;
-        enter(w, BossState.Drift, w.rng.range(1.6, 2.4) / k);
+        enter(w, b, BossState.Drift, w.rng.range(1.6, 2.4) / k);
       }
       break;
   }

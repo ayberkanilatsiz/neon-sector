@@ -18,7 +18,7 @@ export const g = {
 export const ownerColor = [new Color(0x000000), ...PLAYER_HEX.map((h) => new Color(h)), new Color(0x5f86b8)];
 export const ownerColors: N = uniformArray(ownerColor.map((c) => new Vector4(c.r, c.g, c.b, 1)));
 
-/** x, z, radius, heat of the most relevant hostile bodies. Slot 0 is always the boss. */
+/** x, z, radius, heat of the most relevant hostile bodies. The guardians come first. */
 export const MAX_THREATS = 8;
 export const threatData = Array.from({ length: MAX_THREATS }, () => new Vector4(0, 0, 0, 0));
 export const threats: N = uniformArray(threatData);

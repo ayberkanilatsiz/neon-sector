@@ -131,6 +131,8 @@ export class CameraRig {
         const last = i + 2 >= k.length;
         const e = i === 0 ? u * u * (1.6 - 0.6 * u) : last ? 1 - Math.pow(1 - u, 2.4) : u;
         spline(this.pos, a.pos, b.pos, c.pos, d.pos, e);
+        // In portrait the gameplay pose is so high that the curve would swing below the floor first.
+        this.pos.y = Math.max(this.pos.y, Math.min(b.pos.y, c.pos.y) - 0.6);
         spline(this.look, a.look, b.look, c.look, d.look, e);
       }
     }

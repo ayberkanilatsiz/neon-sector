@@ -1,4 +1,4 @@
-import { Group, Mesh, PlaneGeometry, SphereGeometry, type BufferGeometry } from 'three/webgpu';
+import { Euler, Group, Mesh, PlaneGeometry, SphereGeometry, Vector3, type BufferGeometry } from 'three/webgpu';
 import { BossState } from '../../../../shared/types.ts';
 import type { BossView, View } from '../../game/view.ts';
 import { g } from '../globals.ts';
@@ -7,17 +7,21 @@ import { energyMaterial } from '../materials.ts';
 import { noise2 } from '../noise.ts';
 import { CELL } from '../space.ts';
 import { Fn, type N, abs, exp, float, length, mix, positionLocal, pow, sat, sin, smoothstep, step, uniform, uv, vec2, vec3 } from '../tsl.ts';
-import { BossModel, objUniform, type BossContext } from './base.ts';
+import { BossModel, objUniform, type BossContext, type Scatter } from './base.ts';
 
 const RED = 0xff3b20;
 const BLADES = 9;
+const _y = new Vector3(0, 1, 0);
+const _r = new Euler();
 
 /** BOSS 01: a mechanical eye in three gimballed armour rings. */
 export class Sentinel extends BossModel {
   private rings: Group[] = [];
   private eye = new Group();
-  private blades: Mesh[] = [];
-  private frags: { g: Mesh; a: number; r: number; y: number; s: number }[] = [];
+  private blades: Scatter;
+  /** Two alloys, one draw call each. */
+  private shards: Scatter[] = [];
+  private frags: { of: Scatter; i: number; a: number; r: number; y: number; s: number }[] = [];
   private iris: Mesh;
   private beam: Mesh;
   private uBeam = { on: uniform(0) as N, warn: uniform(0) as N, len: uniform(1) as N };
@@ -91,25 +95,21 @@ export class Sentinel extends BossModel {
     const leaf = new Kit();
     leaf.plate([[0, -0.12], [0.3, -0.16], [0.52, 0.06], [0.46, 0.26], [0.14, 0.18]], 0.035, M.steel, {}, 0.012);
     leaf.plate([[0.06, -0.08], [0.28, -0.11], [0.42, 0.05], [0.16, 0.08]], 0.02, M.dark, { p: [0, 0.025, 0] }, 0.006);
-    const leafGeo = leaf.build();
-    for (let i = 0; i < BLADES; i++) {
-      const a = (i / BLADES) * Math.PI * 2;
-      const piv = new Group();
-      piv.position.set(Math.cos(a) * 0.72, 0.42 + (i % 3) * 0.012, Math.sin(a) * 0.72);
-      piv.rotation.y = -a + Math.PI;
-      this.eye.add(piv);
-      const m = this.part(leafGeo, piv);
-      m.castShadow = false;
-      this.blades.push(m);
-    }
+    this.blades = this.scatter(leaf.build(), BLADES, this.eye);
+    this.blades.mesh.castShadow = false;
+    this.blades.pos.forEach((p, i) => p.set(Math.cos((i / BLADES) * Math.PI * 2) * 0.72, 0.42 + (i % 3) * 0.012, Math.sin((i / BLADES) * Math.PI * 2) * 0.72));
 
     // Loose armour held in formation by the field.
-    for (let i = 0; i < 9; i++) {
-      const k = new Kit();
-      const s = 0.12 + (i % 3) * 0.05;
-      k.plate([[-s, -s * 0.8], [s * 0.7, -s], [s * 1.2, s * 0.2], [0, s * 1.1], [-s * 1.1, s * 0.4]], 0.1, i % 2 ? M.titanium : M.steel, {}, 0.03);
+    for (const alloy of [M.steel, M.titanium]) {
+      const s = 0.17;
+      const k = new Kit().plate([[-s, -s * 0.8], [s * 0.7, -s], [s * 1.2, s * 0.2], [0, s * 1.1], [-s * 1.1, s * 0.4]], 0.1, alloy, {}, 0.03);
       k.bar(s * 0.9, 0.03, 0.02, glow(RED, 3.5), { p: [0, 0.055, 0] });
-      this.frags.push({ g: this.part(k.build()), a: (i / 9) * 6.28, r: 1.36 + (i % 2) * 0.24, y: 0.95 + (i % 3) * 0.12, s: i % 2 ? 0.7 : -0.5 });
+      this.shards.push(this.scatter(k.build(), alloy === M.steel ? 5 : 4));
+    }
+    for (let i = 0; i < 9; i++) {
+      const of = this.shards[i % 2], size = (0.12 + (i % 3) * 0.05) / 0.17;
+      of.scl[i >> 1].set(size, 1, size);
+      this.frags.push({ of, i: i >> 1, a: (i / 9) * 6.28, r: 1.36 + (i % 2) * 0.24, y: 0.95 + (i % 3) * 0.12, s: i % 2 ? 0.7 : -0.5 });
     }
 
     this.beam = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0.5, 0, 0) as BufferGeometry, this.beamMaterial());
@@ -185,16 +185,18 @@ export class Sentinel extends BossModel {
 
     const want = charging ? 0.04 + 0.1 * Math.abs(Math.sin(t * 24)) : firing ? 1 : aiming ? 0.8 : 0.52 + Math.sin(t * 0.9) * 0.1;
     this.open += (want - this.open) * Math.min(1, dt * 9);
-    for (const m of this.blades) m.rotation.y = -0.95 + this.open * 1.25;
+    this.blades.quat.forEach((q, i) => q.setFromAxisAngle(_y, Math.PI - (i / BLADES) * Math.PI * 2 - 0.95 + this.open * 1.25));
+    this.blades.flush();
     this.iris.userData.pupil = 0.13 + (1 - this.open) * 0.16 + this.heat * 0.05 * Math.sin(t * 13);
     this.iris.userData.power *= firing ? 2.2 : charging ? 0.6 + 1.4 * (1 - b.left / 66) : 1;
 
     this.frags.forEach((q, i) => {
       q.a += dt * q.s * spin;
       const r = q.r * (1 - f * 0.22);
-      q.g.position.set(Math.cos(q.a) * r, q.y + Math.sin(t * 1.4 + i) * 0.06, Math.sin(q.a) * r);
-      q.g.rotation.set(Math.sin(t * 0.8 + i) * 0.4, -q.a + t * 0.3, Math.cos(t * 0.7 + i) * 0.4);
+      q.of.pos[q.i].set(Math.cos(q.a) * r, q.y + Math.sin(t * 1.4 + i) * 0.06, Math.sin(q.a) * r);
+      q.of.quat[q.i].setFromEuler(_r.set(Math.sin(t * 0.8 + i) * 0.4, -q.a + t * 0.3, Math.cos(t * 0.7 + i) * 0.4));
     });
+    for (const s of this.shards) s.flush();
 
     this.beam.visible = charging || firing;
     if (this.beam.visible) {
@@ -208,8 +210,8 @@ export class Sentinel extends BossModel {
     }
   }
 
-  override kill(): void {
+  override kill(last?: boolean): void {
     this.beam.visible = false;
-    super.kill();
+    super.kill(last);
   }
 }

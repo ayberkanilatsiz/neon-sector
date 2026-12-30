@@ -1,35 +1,54 @@
+import { DIFFICULTIES, asDifficulty, type Difficulty } from '../../../shared/difficulty.ts';
+import { LEVELS } from '../../../shared/levels.ts';
+
 const KEY = 'neon-sector.pilot';
 
 /** What this browser remembers about its player. */
 export interface Profile {
   name: string;
   ship: number;
-  best: number;
-  /** Highest sector reached, 0-based. */
-  reached: number;
+  difficulty: Difficulty;
+  /** Best score and highest sector reached (0-based), one entry per difficulty. */
+  best: number[];
+  reached: number[];
   music: number;
   effects: number;
   /** The one-line control hint has done its job. */
   taught: boolean;
 }
 
-export function loadProfile(): Profile {
-  const p: Profile = { name: '', ship: 0, best: 0, reached: 0, music: 0.7, effects: 0.9, taught: false };
+/** Scores saved before there was a choice were all flown on Easy. */
+function perDifficulty(v: unknown, max: number): number[] {
+  const list = Array.isArray(v) ? v : [v];
+  return DIFFICULTIES.map((_, i) => (Number.isFinite(list[i]) ? Math.min(max, Math.max(0, Math.floor(list[i] as number))) : 0));
+}
+
+export function parseProfile(json: string | null): Profile {
+  const p: Profile = { name: '', ship: 0, difficulty: 0, best: perDifficulty(0, 0), reached: perDifficulty(0, 0), music: 0.7, effects: 0.9, taught: false };
   try {
-    const s = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Profile> | null;
+    const s = JSON.parse(json ?? 'null') as Record<string, unknown> | null;
     if (s && typeof s === 'object') {
       if (typeof s.name === 'string') p.name = s.name.slice(0, 12);
-      for (const k of ['ship', 'best', 'reached', 'music', 'effects'] as const) if (Number.isFinite(s[k])) p[k] = Math.max(0, s[k]!);
-      p.ship = Math.min(3, Math.floor(p.ship));
-      p.reached = Math.min(4, Math.floor(p.reached));
-      p.music = Math.min(1, p.music);
-      p.effects = Math.min(1, p.effects);
+      const n = (k: 'ship' | 'music' | 'effects', max: number) => (Number.isFinite(s[k]) ? Math.min(max, Math.max(0, s[k] as number)) : p[k]);
+      p.ship = Math.floor(n('ship', 3));
+      p.music = n('music', 1);
+      p.effects = n('effects', 1);
+      p.difficulty = asDifficulty(s.difficulty);
+      p.best = perDifficulty(s.best, Number.MAX_SAFE_INTEGER);
+      p.reached = perDifficulty(s.reached, LEVELS.length - 1);
       p.taught = s.taught === true;
     }
   } catch {
-    /* corrupt or unavailable storage: start fresh */
+    /* corrupt storage: start fresh */
   }
   return p;
+}
+export function loadProfile(): Profile {
+  try {
+    return parseProfile(localStorage.getItem(KEY));
+  } catch {
+    return parseProfile(null);
+  }
 }
 export function saveProfile(p: Profile): void {
   try {

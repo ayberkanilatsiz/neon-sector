@@ -14,7 +14,9 @@ export interface BossContext {
   particles: () => ParticleSystem;
   shake: (amount: number) => void;
   flash: (r: number, g: number, b: number) => void;
-  light: PointLight;
+  /** Which entry of `View.bosses` the model shows, and its size next to a full-grown one. */
+  slot: number;
+  scale: number;
 }
 
 export const objUniform = (name: string, fallback: number): N =>
@@ -123,6 +125,11 @@ export abstract class BossModel {
   private boomed = false;
   private nextPop = 0;
   private flashT = 0;
+  /** Borrowed from the stage, which shares a fixed number of lights between all guardians. */
+  lamp: PointLight | null = null;
+  /** Speed and weight of the destruction: only the fall that ends a sector gets the full show. */
+  private rush = 1;
+  private weight = 1;
   protected readonly color: Color;
   get dead(): boolean {
     return this.dying >= DEATH;
@@ -169,7 +176,7 @@ export abstract class BossModel {
 
   /** `dt` runs slow during cinematic slow motion, `realDt` never does. */
   update(view: View, dt: number, t: number, realDt = dt): void {
-    const b = view.boss;
+    const b = view.bosses[this.ctx.slot];
     if (this.dying >= 0) {
       this.die(realDt, dt, t);
       return;
@@ -198,10 +205,7 @@ export abstract class BossModel {
       m.userData.power = cold ? 0.3 : flick * (1 + this.heat * 0.4);
     }
     this.animate(b, view, cold ? 0 : dt, t);
-    const l = this.ctx.light;
-    l.color.copy(this.color).lerp(_white, 0.35);
-    l.position.set(wx(b.x), 2.2, wz(b.y));
-    l.intensity = cold ? 3 : 9 * (0.8 + this.heat * 0.7 + Math.sin(t * 5) * 0.12);
+    this.shine(cold ? 3 : 9 * (0.8 + this.heat * 0.7 + Math.sin(t * 5) * 0.12));
     // An unstable core sheds sparks.
     if (this.heat > 0.3 && Math.random() < dt * 26 * this.heat) {
       const a = Math.random() * 6.28, r = b.r * CELL;
@@ -226,10 +230,22 @@ export abstract class BossModel {
     }
   }
 
-  /** Begin the staged destruction. */
-  kill(): void {
+  private shine(power: number): void {
+    const l = this.lamp, s = this.ctx.scale;
+    if (!l) return;
+    l.color.copy(this.color).lerp(_white, 0.35);
+    l.position.set(this.root.position.x, 2.2 * s, this.root.position.z);
+    l.distance = 16;
+    l.decay = 1.6;
+    l.intensity = power * s;
+  }
+
+  /** Begin the staged destruction. `last` is the one that ends the sector. */
+  kill(last = true): void {
     if (this.dying >= 0) return;
     this.dying = 0;
+    this.rush = last ? 1 : 1.5 + this.ctx.slot * 0.35;
+    this.weight = last ? 1 : 0.4;
     this.root.updateMatrixWorld(true);
     const c = this.root.position;
     let far = 0.001;
@@ -263,14 +279,15 @@ export abstract class BossModel {
       for (const p of s.pos) far2 = Math.max(far2, Math.hypot(p.x, p.z));
       s.release((i) => 0.2 + (1 - Math.hypot(s.pos[i].x, s.pos[i].z) / far2) * 1.1 + Math.random() * 0.2);
     }
-    this.ctx.shake(0.45);
+    this.ctx.shake(0.45 * this.weight);
   }
 
   private die(realDt: number, dt: number, t: number): void {
-    const now = (this.dying += realDt);
+    const now = (this.dying += realDt * this.rush);
     const { fx } = this.ctx;
     const c = this.root.position;
-    const R = 1.8;
+    const k = this.weight, R = 1.8 * this.ctx.scale;
+    const ps = this.ctx.particles();
 
     for (const p of this.pieces) {
       if (!p.loose && now > p.at) {
@@ -279,7 +296,7 @@ export abstract class BossModel {
         this.root.parent?.attach(p.mesh);
         p.mesh.updateMatrixWorld(true);
         const e = _e.reset();
-        e.count = 90;
+        e.count = 90 * k;
         e.x = e.x2 = p.wp.x;
         e.y = e.y2 = 0.8;
         e.z = e.z2 = p.wp.z;
@@ -328,10 +345,10 @@ export abstract class BossModel {
       this.nextPop = now + 0.13 + Math.random() * 0.1;
       const a = Math.random() * 6.28, r = R * Math.random();
       const x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r;
-      burst(this.ctx.particles(), x, z, 260, 6, [1, 0.45, 0.13], 0.8);
+      burst(ps, x, z, 260 * k, 6, [1, 0.45, 0.13], 0.8);
       fx.ring(x, 0.7, z, 1.6, 0.4, new Color(1, 0.5, 0.2), 0.2);
       fx.debris(x, 0.8, z, 6, 6, 0.2, 1.6);
-      this.ctx.shake(0.2);
+      this.ctx.shake(0.2 * k);
     }
 
     // The reactor swells, stutters, then falls in on itself.
@@ -342,24 +359,25 @@ export abstract class BossModel {
       m.userData.power = 1 + now * 1.4;
       m.visible = now < 1.63;
     }
-    if (now > 1.32 && now < 1.62) this.ctx.particles().setAttractor(0, c.x, 0.8, c.z, 90);
-    if (now > 1.35 && now - realDt <= 1.35) fx.warp(c.x, 0.5, c.z, 5.5, 0.34, 2.4, true);
-    this.ctx.light.intensity = now < 1.6 ? 30 + now * 60 : Math.max(0, 420 * Math.exp((1.63 - now) * 4.2));
+    const last = k === 1;
+    if (last && now > 1.32 && now < 1.62) ps.setAttractor(0, c.x, 0.8, c.z, 90);
+    if (now > 1.35 && now - realDt * this.rush <= 1.35) fx.warp(c.x, 0.5, c.z, 5.5, 0.34, 2.4 * k, true);
+    this.shine((now < 1.6 ? 30 + now * 60 : Math.max(0, 420 * Math.exp((1.63 - now) * 4.2))) * k);
 
     if (now >= 1.62 && !this.boomed) {
       this.boomed = true;
-      const ps = this.ctx.particles();
-      ps.setAttractor(0, 0, 0, 0, 0);
-      burst(ps, c.x, c.z, 6500, 26, [this.color.r, this.color.g, this.color.b], 2.4, 0.35);
-      burst(ps, c.x, c.z, 4200, 15, [1, 0.62, 0.3], 2.6, 0.8);
-      burst(ps, c.x, c.z, 1500, 36, [1, 0.95, 0.9], 0.9, 0.1);
-      fx.ring(c.x, 0.5, c.z, 26, 1.5, new Color(1, 0.86, 0.72), 0.028);
+      if (last) ps.setAttractor(0, 0, 0, 0, 0);
+      burst(ps, c.x, c.z, 6500 * k, 26, [this.color.r, this.color.g, this.color.b], 2.4, 0.35);
+      burst(ps, c.x, c.z, 4200 * k, 15, [1, 0.62, 0.3], 2.6, 0.8);
+      burst(ps, c.x, c.z, 1500 * k, 36, [1, 0.95, 0.9], 0.9, 0.1);
+      if (last) fx.ring(c.x, 0.5, c.z, 26, 1.5, new Color(1, 0.86, 0.72), 0.028);
       fx.ring(c.x, 0.5, c.z, 15, 1.0, this.color, 0.14);
       fx.ring(c.x, 0.6, c.z, 7, 0.55, new Color(1, 1, 1), 0.3);
-      fx.warp(c.x, 0.5, c.z, 27, 1.35, 3.2);
-      fx.debris(c.x, 1, c.z, 90, 17, 0.34, 2.8);
-      this.ctx.flash(0.36, 0.29, 0.23);
-      this.ctx.shake(1);
+      fx.warp(c.x, 0.5, c.z, last ? 27 : 15, 1.35, 3.2 * k);
+      fx.debris(c.x, 1, c.z, 90 * k, 17, 0.34 * this.ctx.scale, 2.8);
+      const f = last ? 1 : 0.2;
+      this.ctx.flash(0.36 * f, 0.29 * f, 0.23 * f);
+      this.ctx.shake(last ? 1 : 0.6);
     }
     if (now >= DEATH) for (const p of this.pieces) p.mesh.visible = false;
   }
@@ -372,7 +390,7 @@ export abstract class BossModel {
       s.mesh.geometry.dispose();
       s.mesh.dispose();
     }
-    this.ctx.light.intensity = 0;
+    if (this.lamp) this.lamp.intensity = 0;
   }
 }
 

@@ -5,8 +5,8 @@ import {
 import { g } from './globals.ts';
 import { cell4, noise3 } from './noise.ts';
 import {
-  type N, abs, attribute, fract, mix, normalGeometry, normalLocal, normalize, positionGeometry, sat, select, smoothstep, step, transformNormalToView,
-  uniform, vec2, vec3, vec4, Discard, Fn,
+  type N, abs, attribute, float, fract, instanceIndex, mix, normalGeometry, normalLocal, normalize, positionGeometry, pow, sat, select, sin, smoothstep, step,
+  transformNormalToView, uniform, varying, vec2, vec3, vec4, Discard, Fn,
 } from './tsl.ts';
 
 /** Per-object knobs read from `object.userData`; one material serves every machine. */
@@ -18,7 +18,8 @@ const knob = (name: string, fallback: number): N =>
  * tiny per-panel normal tilt, so flat plates break up reflections like real machined armour.
  *
  * userData knobs: glow (emissive multiplier), heat (0-1 towards white-orange failure),
- * dissolve (0-1), flash (0-1 white hit flash).
+ * dissolve (0-1), flash (0-1 white hit flash), wave (0-1: light runs along the copies of an
+ * instanced part).
  */
 export function hullMaterial(panel = 5): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial();
@@ -38,7 +39,8 @@ export function hullMaterial(panel = 5): MeshStandardNodeMaterial {
   const groove = smoothstep(0.0, 0.055, edge.x.min(edge.y));
   const wear = noise3(p.mul(panel * 4.3));
 
-  const glowK = knob('glow', 1);
+  const beat = pow(sin(g.time.mul(5).sub(float(instanceIndex).mul(0.7))).mul(0.5).add(0.5), 4);
+  const glowK = knob('glow', 1).mul(varying(mix(1, beat.mul(0.8).add(0.65), knob('wave', 0))));
   const heat = knob('heat', 0);
   const flash = knob('flash', 0);
   const dissolve = knob('dissolve', 0);

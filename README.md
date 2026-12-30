@@ -26,6 +26,7 @@ Neon Sector is a tribute to the rules of *Volfied* (1989). Its universe, ships, 
 
 - **Small cuts are safe, big cuts pay.** You decide how far to go every time you leave the border.
 - **Five sectors, five guardians.** A space station, a nebula, an asteroid field, a solar storm and a black hole, each with its own boss and attacks.
+- **Three difficulties.** Easy has one guardian per sector, Medium two and Hard three. Cut one off from the others and it is destroyed on the spot.
 - **Online co-op and versus.** Two to four pilots, a four-letter room code or an invite link, no accounts.
 - **Fair netcode.** The server runs the match at 60 Hz and trusts only inputs. Your own ship answers at once, and a dropped connection keeps its seat for 12 seconds.
 - **WebGPU at full stretch.** Up to 250,000 particles on the GPU, bloom, soft shadows and a living hex field. Browsers without WebGPU get WebGL 2.
@@ -52,7 +53,7 @@ Open <http://localhost:3000>. The first launch takes a few seconds longer while 
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Game and server with live reload |
+| `npm run dev` | Runs the server and the game, with live reload for the game |
 | `npm run build` | Checks types, then builds the site and the server into `dist/` |
 | `npm start` | Runs the built game |
 | `npm test` | Rules, networking and adaptive-quality tests |
@@ -73,16 +74,34 @@ Set `PORT` to use another port, and add `?webgl` to the address to force WebGL 2
 - Hold **cut** to leave the border, and close the line on solid ground to capture.
 - The border protects you only while your shield lasts: 55 seconds. Out on a line, any hit costs a ship.
 - Seal minions inside a capture to destroy them, and canisters to collect them.
-- Take 75–80 % of the sector to destroy its guardian and move on.
+- Take 75–80 % of the sector to destroy whatever still guards it and move on.
 
 **Co-op** shares the territory. A pilot who runs out of ships returns with one in the next sector.
 **Versus** lasts three minutes, or until 88 % is taken. The most territory wins. Enclosing a rival destroys them, and touching their open line sets it alight.
+
+### Difficulty
+
+Choose it on the title screen. Online, the host sets it in the lobby and everyone sees it.
+
+| | Guardians | Attacking at once | Also |
+| --- | :---: | :---: | --- |
+| **Easy** | 1 | 1 | |
+| **Medium** | 2 | 1 | 6 % faster, reinforcements arrive sooner |
+| **Hard** | 3 | 2 | 14 % faster, one more minion, reinforcements sooner still |
+
+- The extra guardians are smaller and, after the first sector, ones you have already met. The rest wait while others attack.
+- Ground no guardian can reach is yours. If your line runs between guardians, the larger part stays hostile, and any guardian in the smaller part is destroyed for 10,000 points.
+- Best score and unlocked sectors are kept separately for each difficulty.
+
+![The Asteroid Field on Hard: the Abyss, the Colossus and the Sentinel pushed to one side while the ship draws a line](docs/hard.jpg)
+
+### Canisters
 
 | Canister | Effect |
 | --- | --- |
 | Overdrive | More speed for 12 seconds |
 | Shield | Refills the shield |
-| Stasis | Freezes the guardian, its minions and their shots for 5 seconds |
+| Stasis | Freezes guardians, minions and their shots for 5 seconds |
 | Lance | Your ship fires for 10 seconds |
 | Nova | Destroys minions and incoming shots |
 | Extra Ship | One more ship |
@@ -121,17 +140,18 @@ The simulation is deterministic, runs at a fixed 60 steps a second and knows not
 | `client/src/audio` | Synthesised effects and music |
 | `tests` | Simulation, networking and adaptive quality |
 
-Good places to start tinkering: speeds and timers in [`shared/constants.ts`](shared/constants.ts), sectors in [`shared/levels.ts`](shared/levels.ts), guardian attacks in [`shared/bosses.ts`](shared/bosses.ts).
+Good places to start tinkering: speeds and timers in [`shared/constants.ts`](shared/constants.ts), sectors in [`shared/levels.ts`](shared/levels.ts), difficulty in [`shared/difficulty.ts`](shared/difficulty.ts), guardian attacks in [`shared/bosses.ts`](shared/bosses.ts).
 
 - Snapshots go out 30 times a second. Particles stay on each player's own machine.
+- Guardians share one pool of lights and draw their repeated parts in single calls, so three of them run about as fast as one.
 - Captured ground is drawn from the simulation's own grid, so what you see is what counts.
 - **Auto** quality lowers the resolution first and the preset only after that.
 - Safari never shows a canvas that was painted before its WebGPU context opened. That is why [`engine.ts`](client/src/gfx/engine.ts) adds the canvas to the page itself.
 
 ## Status
 
-Playable from start to finish: five sectors solo or in co-op, plus versus. There are no accounts, matchmaking or saved online scores.
-It has been tested in Chrome and in Safari's engine on a Mac, with two players online. Firefox, real phones, gamepads and full four-player matches still need testing, so reports are welcome.
+Playable from start to finish: five sectors on three difficulties, solo or in co-op, plus versus. There are no accounts, matchmaking or saved online scores.
+It has been tested in Chrome and in Safari's engine on a Mac, with two players online. Firefox, real phones, gamepads and full four-player matches still need testing. Medium and Hard were balanced with the autopilot, not yet with many human players. Reports are welcome.
 
 ## Contributing
 

@@ -1,3 +1,4 @@
+import { DIFFICULTIES, type Difficulty } from '../../../shared/difficulty.ts';
 import { LEVELS } from '../../../shared/levels.ts';
 import { NAME_MAX, type Lobby, type NetMode } from '../../../shared/net.ts';
 import type { Profile } from '../game/profile.ts';
@@ -16,9 +17,12 @@ export interface ScreenHooks {
   join(code: string): Promise<void>;
   ready(v: boolean): void;
   bay(slot: number): void;
+  roomDifficulty(d: Difficulty): void;
   leaveRoom(): void;
   resume(): void;
   restart(): void;
+  /** Same campaign from the start, one difficulty up. */
+  harder(): void;
   quit(): void;
   settings(changed: keyof GfxSettings | 'music' | 'effects'): void;
   profile(): void;
@@ -26,6 +30,7 @@ export interface ScreenHooks {
 
 interface Option<T> { label: string; value: T }
 const onOff: Option<boolean>[] = [{ label: 'OFF', value: false }, { label: 'ON', value: true }];
+const stepLevel = (d: Difficulty, by: number) => ((d + by + DIFFICULTIES.length) % DIFFICULTIES.length) as Difficulty;
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 /** Every menu, built once and shown by toggling. */
@@ -50,6 +55,9 @@ export class Screens {
   private best = h('p', { class: 'best' });
   private startItem: HTMLElement;
   private startVal = h('span', { class: 'val' });
+  private levelVal = h('span', { class: 'val' });
+  private roomLevel: HTMLButtonElement;
+  private roomLevelVal = h('span', { class: 'val' });
   private lobbyCode = h('strong');
   private lobbyMode = h('h2');
   private bays: HTMLButtonElement[] = [];
@@ -75,12 +83,26 @@ export class Screens {
       on.ship(me.ship);
       on.profile();
     });
+    this.startItem.addEventListener('step', (e) => {
+      const n = me.reached[me.difficulty] + 1;
+      this.start = (this.start + (e as CustomEvent<number>).detail + n) % n;
+      this.showStart();
+    });
+    const level = h('button', { class: 'item big pick', type: 'button', 'data-step': '' },
+      h('span', null, 'DIFFICULTY'), h('i', { class: 'chev l' }), this.levelVal, h('i', { class: 'chev r' }));
+    this.stepper(level, (d) => {
+      me.difficulty = stepLevel(me.difficulty, d);
+      this.start = me.reached[me.difficulty];
+      this.showStart();
+      on.profile();
+    });
     this.main = h('section', { class: 'screen main' },
       h('h1', { class: 'title', 'aria-label': 'Neon Sector' }, logo()),
       h('nav', { class: 'list' },
         this.startItem,
         item('ONLINE CO-OP', () => this.openOnline('coop'), 'big'),
         item('ONLINE VERSUS', () => this.openOnline('versus'), 'big'),
+        level,
         item('SETTINGS', () => this.openSettings(() => this.openMain()), 'big')),
       this.hangar, this.best);
 
@@ -118,8 +140,11 @@ export class Screens {
       navigator.clipboard?.writeText(link).then(() => put(invite.firstElementChild!, 'LINK COPIED'), () => put(invite.firstElementChild!, link));
       setTimeout(() => put(invite.firstElementChild!, 'COPY INVITE LINK'), 2500);
     }, 'mid');
+    this.roomLevel = h('button', { class: 'item opt level', type: 'button', 'data-step': '' },
+      h('span', null, 'DIFFICULTY'), h('i', { class: 'chev l' }), this.roomLevelVal, h('i', { class: 'chev r' }));
+    this.stepper(this.roomLevel, (d) => on.roomDifficulty(stepLevel(this.roomPick, d)));
     this.lobby = h('section', { class: 'screen side' }, this.lobbyMode,
-      h('p', { class: 'room' }, h('span', null, 'ROOM'), this.lobbyCode),
+      h('p', { class: 'room' }, h('span', null, 'ROOM'), this.lobbyCode), this.roomLevel,
       h('div', { class: 'bays' }, ...this.bays), this.lobbyNote,
       h('nav', { class: 'list' }, this.readyBtn, invite), item('LEAVE', () => on.leaveRoom(), 'back'));
 
@@ -187,15 +212,7 @@ export class Screens {
     this.all = [this.main, this.online, this.lobby, this.settings, this.pause, this.result];
     for (const s of this.all) s.hidden = true;
     root.append(...this.all);
-    this.start = Math.min(me.reached, 4);
-    if (me.reached > 0) {
-      this.startItem.dataset.step = '';
-      this.startItem.addEventListener('step', (e) => {
-        const n = me.reached + 1;
-        this.start = (this.start + (e as CustomEvent<number>).detail + n) % n;
-        this.showStart();
-      });
-    }
+    this.start = me.reached[me.difficulty];
     this.showShip();
   }
 
@@ -222,14 +239,17 @@ export class Screens {
     this.hangar.style.setProperty('--c', PLAYER_CSS[this.me.ship]);
   }
   private showStart(): void {
-    put(this.startVal, this.me.reached > 0 ? `SECTOR ${two(this.start + 1)}` : '');
-    if (this.me.reached > 0) this.startItem.dataset.step = '';
+    const { difficulty: d, reached, best } = this.me;
+    put(this.startVal, reached[d] > 0 ? `SECTOR ${two(this.start + 1)}` : '');
+    if (reached[d] > 0) this.startItem.dataset.step = '';
+    else delete this.startItem.dataset.step;
+    put(this.levelVal, DIFFICULTIES[d].name);
+    put(this.best, best[d] > 0 ? `BEST  ${num(best[d])}` : '');
   }
 
   openMain(): void {
-    this.start = Math.min(this.start, this.me.reached);
+    this.start = Math.min(this.start, this.me.reached[this.me.difficulty]);
     this.showStart();
-    put(this.best, this.me.best > 0 ? `BEST  ${num(this.me.best)}` : '');
     this.show(this.main);
   }
   openOnline(mode: NetMode, note = ''): void {
@@ -261,9 +281,13 @@ export class Screens {
     this.show(this.lobby, () => this.on.leaveRoom());
   }
   private note = '';
+  private roomPick: Difficulty = 0;
   updateLobby(l: Lobby, slot: number): void {
     put(this.lobbyMode, l.mode === 'coop' ? 'ONLINE CO-OP' : 'ONLINE VERSUS');
     put(this.lobbyCode, l.code);
+    this.roomPick = l.difficulty;
+    put(this.roomLevelVal, DIFFICULTIES[l.difficulty].name);
+    this.roomLevel.disabled = !l.players.find((p) => p.slot === slot)?.host || l.state === 'playing';
     for (let i = 0; i < 4; i++) {
       const p = l.players.find((q) => q.slot === i), b = this.bays[i];
       b.classList.toggle('taken', !!p);
@@ -307,13 +331,15 @@ export class Screens {
   openResult(v: View, record: boolean): void {
     const p = v.players[v.self];
     const won = v.level === LEVELS.length - 1 && v.phase === 4;
+    const name = DIFFICULTIES[v.difficulty].name, next = won ? DIFFICULTIES[v.difficulty + 1] : undefined;
     const line = (k: string, val: string) => h('div', { class: 'stat' }, h('span', null, k), h('b', null, val));
     this.result.replaceChildren(
       h('h2', { class: 'verdict' }, won ? 'SECTOR FREED' : 'SHIP LOST'),
       h('div', { class: 'score' }, num(p.score)),
-      h('p', { class: 'record' }, record ? 'NEW BEST' : `BEST  ${num(this.me.best)}`),
+      h('p', { class: 'record' }, record ? `NEW BEST ON ${name}` : `BEST ON ${name}  ${num(this.me.best[v.difficulty])}`),
       h('div', { class: 'stats' }, line('SECTOR', `${two(v.level + 1)}  ${LEVELS[v.level].name}`), line('TERRITORY', pct(v.pct)), line('TIME', clock(v.matchTicks))),
       h('nav', { class: 'list' },
+        next && h('button', { class: 'item mid', type: 'button', onclick: () => this.on.harder() }, h('span', null, `FLY ON ${next.name}`)),
         h('button', { class: 'item mid first', type: 'button', onclick: () => this.on.restart() }, h('span', null, won ? 'FLY AGAIN' : 'RETRY SECTOR')),
         h('button', { class: 'item mid', type: 'button', onclick: () => this.on.quit() }, h('span', null, 'TITLE'))));
     this.show(this.result, () => this.on.quit());

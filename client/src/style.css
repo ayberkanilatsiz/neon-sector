@@ -97,6 +97,14 @@ i { font-style: normal; }
 .room { display: flex; align-items: baseline; gap: 1rem; color: var(--soft); margin: -1.6rem 0 1.6rem; }
 .room strong { color: #fff; font-size: 2.1rem; font-weight: 520; letter-spacing: 0.2em; user-select: text; -webkit-user-select: text; }
 .bays { width: 33rem; border-top: 1px solid var(--hair); }
+.item.opt.level { width: 33rem; border-bottom: 0; padding: 0 0 0.5rem; }
+.opt.level:disabled .chev { visibility: hidden; }
+.opt.level .val { color: var(--cyan); }
+.item.big .chev { width: 1.3rem; height: 1.3rem; align-self: center; }
+.item.big .chev::after { inset: 0.4rem; }
+.item.big.pick { gap: 0.5rem; }
+.item.big.pick > span:first-child { margin-right: 1.1rem; }
+.item.big.pick .val { min-width: 4.4rem; text-align: center; }
 .bay { display: grid; grid-template-columns: 2.6rem 1fr auto; align-items: center; width: 100%; padding: 0.62rem 0.2rem; border-bottom: 1px solid var(--hair); }
 .bay .ship-icon { width: 1.65rem; stroke: var(--c); fill: none; stroke-width: 1.2; opacity: 0.4; }
 .bay .who { font-size: 1.2rem; }
@@ -156,7 +164,9 @@ i { font-style: normal; }
 .boss { justify-self: end; width: min(100%, 17rem); text-align: right; transition: opacity 0.6s; }
 .boss-name { display: block; margin-bottom: 0.5rem; color: var(--soft); }
 .boss .fill { background: var(--hot); transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1); transform-origin: right; }
-.boss.stunned .fill { background: #a9ecff; }
+.boss-bars { display: flex; gap: 0.4rem; }
+.boss-bars .bar { flex: 1; }
+.boss-bars .stunned .fill { background: #a9ecff; }
 .boss.dead { opacity: 0.25; }
 .shield { display: grid; grid-template-columns: auto 10rem 2.6rem; align-items: center; gap: 0.8rem; transition: opacity 0.3s; }
 .shield > span { color: var(--soft); }
@@ -240,7 +250,7 @@ i { font-style: normal; }
   .main .list { order: 2; margin-top: 1.2rem; }
   .main::before { background: linear-gradient(0deg, rgba(3, 6, 14, 0.9), rgba(3, 6, 14, 0.7) 30%, transparent 48%); }
   .side::before { background: rgba(3, 6, 14, 0.84); }
-  .row, .bays { width: 100%; }
+  .row, .bays, .item.opt.level { width: 100%; }
   .cols { grid-template-columns: 1fr; width: 100%; overflow-y: auto; pointer-events: auto; }
   .side h2, .centre h2 { font-size: 1.9rem; margin-bottom: 1.4rem; }
   .room { margin-top: -0.6rem; }

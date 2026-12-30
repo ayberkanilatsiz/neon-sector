@@ -4,6 +4,7 @@ import {
   type Object3D,
 } from 'three/webgpu';
 import { EMPTY, GRID_H, GRID_N, GRID_W } from '../../../shared/constants.ts';
+import { MAX_GUARDIANS } from '../../../shared/difficulty.ts';
 import { idx, type Grid } from '../../../shared/grid.ts';
 import { MAX_RIPPLES, MAX_THREATS, g, ownerColors, ripples, shipLights, threats } from './globals.ts';
 import { Kit, M, glow, surf } from './kit.ts';
@@ -11,8 +12,8 @@ import { hullMaterial } from './materials.ts';
 import { cell4, noise2, noise3 } from './noise.ts';
 import { ARENA_H, ARENA_W, CELL, wx, wz } from './space.ts';
 import {
-  Fn, Loop, type N, abs, attribute, band, mrt, dot, exp, float, floor, fract, fwidth, int, length, max, min, mix, mod, normalLocal,
-  positionLocal, positionWorld, pow, sat, select, sin, smoothstep, step, texture, uniform, varying, vec2, vec3, vec4, transformNormalToView,
+  Fn, If, Loop, type N, abs, attribute, band, mrt, dot, exp, float, floor, fract, fwidth, int, length, max, min, mix, mod, normalLocal,
+  positionLocal, positionWorld, pow, sat, select, sin, smoothstep, step, texture, uniform, uniformArray, varying, vec2, vec3, vec4, transformNormalToView,
 } from './tsl.ts';
 
 const HEX = 0.235;
@@ -117,8 +118,12 @@ export class Arena {
   private jointOwner: InstancedBufferAttribute;
   private spinners: { o: Object3D; v: number }[] = [];
   /** Boss hitbox (x, z, radius, visible) and special-attack rings (field, telegraph, heat, unused). */
-  readonly uBoss: N = uniform(new Vector4(0, 0, 0, 0));
-  readonly uRing: N = uniform(new Vector4(0, 0, 0, 0));
+  /** Per guardian: x, z, hitbox radius, visibility, and field radius, warning radius, warning heat. */
+  readonly bodies = Array.from({ length: MAX_GUARDIANS }, () => new Vector4());
+  readonly rings = Array.from({ length: MAX_GUARDIANS }, () => new Vector4());
+  readonly uGuardians: N = uniform(1, 'int');
+  private uBodies: N = uniformArray(this.bodies);
+  private uRings: N = uniformArray(this.rings);
   readonly uFreeze: N = uniform(0);
   /** Whole-structure power level: 0 dark, 1 running. Used by the level intro. */
   readonly uPower: N = uniform(1);
@@ -245,20 +250,24 @@ export class Arena {
       const front = exp(max(sd, 0).mul(-0.62)).mul(0.7).add(exp(max(sd, 0).mul(-0.16)).mul(0.2)).mul(sin(t.mul(2.2).add(p.x.add(p.y).mul(0.7))).mul(0.16).add(0.84));
       glass.addAssign(mix(accent, vec3(0.75, 0.9, 1), 0.35).mul(front.mul(0.19)));
 
-      // Exact boss hitbox: what you see on the floor is what kills you.
-      const B = this.uBoss;
-      const bp = p.sub(B.xy);
-      const bd = length(bp).toVar();
-      const ang = bp.y.atan(bp.x);
-      const dash = smoothstep(0.32, 0.4, abs(fract(ang.mul(24 / 6.28318).add(t.mul(0.5))).sub(0.5)));
-      const edge = band(bd, B.z, px.add(0.035)).mul(dash.mul(0.65).add(0.35));
-      glass.addAssign(vec3(1, 0.22, 0.06).mul(edge.mul(1.9).add(smoothstep(B.z, B.z.mul(0.35), bd).mul(0.10)).mul(B.w)));
-      const Q = this.uRing;
-      const fieldLine = band(bd, Q.x, float(0.2)).add(band(bd, Q.x.sub(0.35), float(0.5)).mul(0.3)).mul(step(0.01, Q.x));
-      const crack = noise2(vec2(ang.mul(9), t.mul(7))).mul(0.8).add(0.5);
-      glass.addAssign(vec3(1, 0.24, 0.5).mul(fieldLine.mul(crack).mul(3.4)));
-      const warn = step(bd, Q.y).mul(band(fract(bd.mul(1.1).sub(t.mul(1.7))), float(0.5), float(0.2)).mul(0.5).add(0.16)).add(band(bd, Q.y, float(0.06)).mul(1.6));
-      glass.addAssign(vec3(1, 0.2, 0.05).mul(warn.mul(Q.z)));
+      // Exact hitboxes: what you see on the floor is what kills you. Only pixels close to a
+      // guardian do the work, so more of them cost next to nothing.
+      Loop({ start: int(0), end: this.uGuardians, type: 'int' }, ({ i }: N) => {
+        const B = this.uBodies.element(i).toVar(), Q = this.uRings.element(i).toVar();
+        const bp = p.sub(B.xy).toVar();
+        const bd = length(bp).toVar();
+        If(bd.lessThan(max(B.z, max(Q.x, Q.y)).add(px).add(0.6)), () => {
+          const ang = bp.y.atan(bp.x).toVar();
+          const dash = smoothstep(0.32, 0.4, abs(fract(ang.mul(24 / 6.28318).add(t.mul(0.5))).sub(0.5)));
+          const edge = band(bd, B.z, px.add(0.035)).mul(dash.mul(0.65).add(0.35));
+          glass.addAssign(vec3(1, 0.22, 0.06).mul(edge.mul(1.9).add(smoothstep(B.z, B.z.mul(0.35), bd).mul(0.10)).mul(B.w)));
+          const fieldLine = band(bd, Q.x, float(0.2)).add(band(bd, Q.x.sub(0.35), float(0.5)).mul(0.3)).mul(step(0.01, Q.x));
+          const crack = noise2(vec2(ang.mul(9), t.mul(7))).mul(0.8).add(0.5);
+          glass.addAssign(vec3(1, 0.24, 0.5).mul(fieldLine.mul(crack).mul(3.4)));
+          const warn = step(bd, Q.y).mul(band(fract(bd.mul(1.1).sub(t.mul(1.7))), float(0.5), float(0.2)).mul(0.5).add(0.16)).add(band(bd, Q.y, float(0.06)).mul(1.6));
+          glass.addAssign(vec3(1, 0.2, 0.05).mul(warn.mul(Q.z)));
+        });
+      });
       glass.assign(mix(glass, vec3(dot(glass, vec3(0.33))).mul(vec3(0.5, 0.9, 1.5)), this.uFreeze.mul(0.8)));
 
       // --- captured bedplate

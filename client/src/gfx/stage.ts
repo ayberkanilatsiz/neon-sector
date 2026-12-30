@@ -1,5 +1,6 @@
 import { Color, PointLight, Vector3, type Texture } from 'three/webgpu';
-import { LEVELS } from '../../../shared/levels.ts';
+import { ESCORT_SCALE, type Difficulty } from '../../../shared/difficulty.ts';
+import { lineup } from '../../../shared/levels.ts';
 import { BossKind, EnemyKind, Phase, type SimEvent } from '../../../shared/types.ts';
 import type { View } from '../game/view.ts';
 import { Arena } from './arena.ts';
@@ -41,7 +42,10 @@ export class Stage {
   readonly showcase: Showcase;
   readonly rig: CameraRig;
   particles: ParticleSystem;
-  boss: BossModel | null = null;
+  /** One model per guardian, in the order of `View.bosses`. */
+  guardians: BossModel[] = [];
+  /** The one whose fall ends the sector. */
+  private finale: BossModel | null = null;
   private bossLight = new PointLight(0xffffff, 0, 16, 1.6);
   private reflections = new Map<number, Texture>();
   private level = -1;
@@ -88,7 +92,7 @@ export class Stage {
   }
 
   /** Dress the set for a level. Resolves once every shader it needs is compiled. */
-  async setLevel(level: number, everything = false): Promise<void> {
+  async setLevel(level: number, difficulty: Difficulty = 0, everything = false): Promise<void> {
     const look = LOOKS[level];
     this.level = level;
     g.accent.value.set(look.accent);
@@ -107,7 +111,7 @@ export class Stage {
     this.engine.scene.environment = env;
     this.engine.scene.environmentIntensity = 0.7;
     this.arena.territory.reset();
-    this.setBoss(LEVELS[level].boss);
+    this.setGuardians(lineup(level, difficulty));
     await this.engine.warmup(everything);
   }
 
@@ -118,13 +122,12 @@ export class Stage {
   async prime(progress: (done: number) => void): Promise<void> {
     const order = [1, 2, 3, 4, 0];
     for (let i = 0; i < order.length; i++) {
-      const keep = this.boss;
-      this.boss = null;
-      if (keep) {
-        this.engine.scene.remove(keep.root);
-        this.kept.push(keep);
+      for (const m of this.guardians) {
+        this.engine.scene.remove(m.root);
+        this.kept.push(m);
       }
-      await this.setLevel(order[i], true);
+      this.guardians = [];
+      await this.setLevel(order[i], 0, true);
       this.sky.update(this.engine.renderer, true);
       this.engine.render();
       progress((i + 1) / order.length);
@@ -145,7 +148,7 @@ export class Stage {
 
   /** Start the approach flight. It always ends on the gameplay pose after `seconds`. */
   intro(seconds: number, final: boolean, view: View): void {
-    this.rig.intro(seconds, final, wx(view.boss.x), wz(view.boss.y));
+    this.rig.intro(seconds, final, wx(view.bosses[0].x), wz(view.bosses[0].y));
   }
   /** Where a lattice position lands on the page, in CSS pixels. */
   project(cx: number, cy: number, lift: number): { x: number; y: number } {
@@ -164,15 +167,39 @@ export class Stage {
     for (const s of this.fleet.ships) s.form = 1;
   }
 
-  private setBoss(kind: BossKind): void {
-    this.boss?.dispose();
-    const ctx: BossContext = {
-      hull: this.hull, fx: this.fx, particles: () => this.particles, light: this.bossLight,
-      shake: (a) => this.shake(a),
-      flash: (r, gg, b) => this.flash.setRGB(r, gg, b),
-    };
-    this.boss = createBossModel(kind, ctx);
-    this.engine.scene.add(this.boss.root);
+  /** A new match on the same set: guardians that fell in the last one stand again. */
+  recast(): void {
+    if (this.guardians.some((m) => m.deathTime >= 0)) this.setGuardians(this.cast);
+  }
+
+  private cast: BossKind[] = [];
+  private setGuardians(kinds: BossKind[]): void {
+    for (const m of this.guardians) m.dispose();
+    this.cast = kinds;
+    this.finale = null;
+    this.guardians = kinds.map((kind, slot) => {
+      const ctx: BossContext = {
+        hull: this.hull, fx: this.fx, particles: () => this.particles, slot, scale: slot === 0 ? 1 : ESCORT_SCALE,
+        shake: (a) => this.shake(a),
+        flash: (r, gg, b) => this.flash.setRGB(r, gg, b),
+      };
+      const m = createBossModel(kind, ctx);
+      this.engine.scene.add(m.root);
+      return m;
+    });
+  }
+
+  /**
+   * The number of lights is compiled into every shader, so guardians never bring their own.
+   * One lamp is theirs and goes to the one that matters most; the others get the lamps of
+   * ships nobody flies in this match, or do without.
+   */
+  private lend(view: View): void {
+    const all = this.guardians;
+    const lead = this.finale ?? all.find((m) => m.deathTime >= 0 && !m.dead) ?? all.find((m) => !m.dead);
+    const idle = this.menu ? [] : this.fleet.idleLights(view);
+    let n = 0;
+    for (const m of all) m.lamp = m === lead ? this.bossLight : m.dead ? null : idle[n++] ?? null;
   }
 
   shake(a: number): void {
@@ -334,7 +361,7 @@ export class Stage {
         }
         break;
       case 'bossHit':
-        this.boss?.hit();
+        this.guardians[e.i]?.hit();
         burst(ps, wx(e.x), wz(e.y), 110, 10, [1, 0.8, 0.5], 0.4);
         this.shake(0.08);
         break;
@@ -345,7 +372,9 @@ export class Stage {
         this.shake(0.5);
         break;
       case 'bossDie':
-        this.boss?.kill();
+        this.guardians[e.i]?.kill(e.last);
+        if (!e.last) break;
+        this.finale = this.guardians[e.i] ?? null;
         if (this.menu) break;
         this.rig.focus(wx(e.x), wz(e.y), 0.2, 1.1);
         this.later(2.9, () => this.rig.hold(this.victoryPose(), 2.6));
@@ -433,8 +462,8 @@ export class Stage {
 
   update(view: View, dt: number): void {
     this.clock += dt;
-    // Bullet time while the boss comes apart; the simulation itself is never slowed.
-    const dying = this.boss && this.boss.deathTime >= 0 ? this.boss.deathTime : -1;
+    // Bullet time while the last guardian comes apart; the simulation itself is never slowed.
+    const dying = this.finale ? this.finale.deathTime : -1;
     const want = dying > 0.1 && dying < 1.55 && !this.menu ? 0.42 : 1;
     this.slow += (want - this.slow) * Math.min(1, dt * 9);
     const vdt = this.frozen ? 0 : dt * this.slow;
@@ -453,7 +482,8 @@ export class Stage {
     this.showcase.borrow(this.fleet.idleLights(view));
     this.trails.update(view, vdt);
     this.swarm.update(view, t);
-    this.boss?.update(view, vdt, t, dt);
+    this.lend(view);
+    for (const m of this.guardians) m.update(view, vdt, t, dt);
     this.marks(view, dt);
     this.exhaustAndSparks(view, vdt);
     this.particles.update(this.engine.renderer, vdt);
@@ -468,33 +498,36 @@ export class Stage {
     g.aspect.value = cam.aspect;
   }
 
-  /** Feed the floor shader: hitbox, special rings, threats and tension. */
+  /** Feed the floor shader: hitboxes, special rings, threats and tension. */
   private marks(view: View, dt: number): void {
-    const b = view.boss;
     const A = this.arena;
-    const live = b.alive && view.phase === Phase.Play;
-    const show = A.uBoss.value.w as number;
-    A.uBoss.value.set(wx(b.x), wz(b.y), b.r * CELL, show + ((live ? 1 : 0) - show) * Math.min(1, dt * 4));
-    let field = 0, warn = 0, heat = 0;
-    if (live) {
-      if (b.kind === BossKind.Abyss && b.state === 6) field = b.field * CELL;
-      if (b.kind === BossKind.Overlord && b.field > 0) field = b.field * CELL;
-      if (b.kind === BossKind.Abyss && b.state === 5) {
-        warn = b.r * 2.25 * CELL;
-        heat = 0.7 + 0.3 * Math.sin(this.clock * 30);
+    const play = view.phase === Phase.Play;
+    let n = 0;
+    A.uGuardians.value = this.guardians.length;
+    for (let i = 0; i < this.guardians.length; i++) {
+      const b = view.bosses[i], body = A.bodies[i];
+      const live = b.alive && play;
+      body.set(wx(b.x), wz(b.y), b.r * CELL, body.w + ((live ? 1 : 0) - body.w) * Math.min(1, dt * 4));
+      let field = 0, warn = 0, heat = 0;
+      if (live) {
+        if (b.kind === BossKind.Abyss && b.state === 6) field = b.field * CELL;
+        if (b.kind === BossKind.Overlord && b.field > 0) field = b.field * CELL;
+        if (b.kind === BossKind.Abyss && b.state === 5) {
+          warn = b.r * 2.25 * CELL;
+          heat = 0.7 + 0.3 * Math.sin(this.clock * 30);
+        }
+        if (b.kind === BossKind.Overlord && b.state === 9) {
+          warn = 40 * CELL;
+          heat = 0.32 + 0.2 * Math.sin(this.clock * 24);
+        }
+        threatData[n++].set(wx(b.x), wz(b.y), b.r * CELL, 0.42);
       }
-      if (b.kind === BossKind.Overlord && b.state === 9) {
-        warn = 40 * CELL;
-        heat = 0.32 + 0.2 * Math.sin(this.clock * 24);
-      }
+      A.rings[i].set(field, warn, heat, 0);
     }
-    A.uRing.value.set(field, warn, heat, 0);
     const fz = A.uFreeze.value as number;
     A.uFreeze.value = fz + ((view.freeze > 0 ? 1 : 0) - fz) * Math.min(1, dt * 6);
 
-    threatData[0].set(wx(b.x), wz(b.y), b.r * CELL, live ? 0.42 : 0);
-    let n = 1;
-    if (live) {
+    if (play) {
       for (const e of view.enemies) {
         if (n >= MAX_THREATS) break;
         if (e.active && e.orbit < 0) threatData[n++].set(wx(e.x), wz(e.y), 0.3, 0.5);

@@ -26,6 +26,7 @@ Neon Sector, *Volfied* (1989) oyununun kurallarına bir saygı duruşu. Evreni, 
 
 - **Küçük kesik güvenli, büyük kesik kazançlı.** Sınırdan her ayrıldığında ne kadar ileri gideceğine sen karar verirsin.
 - **Beş sektör, beş muhafız.** Uzay istasyonu, bulutsu, asteroit kuşağı, güneş fırtınası ve kara delik. Her birinin muhafızı ve saldırıları farklı.
+- **Üç zorluk düzeyi.** Her sektörde Easy'de bir, Medium'da iki, Hard'da üç muhafız var. Birini diğerlerinden ayırırsan anında yok olur.
 - **Çevrimiçi co-op ve versus.** İki ila dört pilot, dört harfli oda kodu veya davet bağlantısı. Üyelik yok.
 - **Adil ağ altyapısı.** Maçı saniyede 60 adımla sunucu yürütür ve oyunculardan yalnızca girdi kabul eder. Kendi gemin anında tepki verir, bağlantısı kopanın yeri 12 saniye saklanır.
 - **WebGPU'nun sınırlarını zorlayan grafikler.** Ekran kartında 250.000'e kadar parçacık, ışık parlaması, yumuşak gölgeler ve canlı bir altıgen zemin. WebGPU olmayan tarayıcılarda WebGL 2 devreye girer.
@@ -52,7 +53,7 @@ Tarayıcıda <http://localhost:3000> adresini aç. İlk açılış, tarayıcı s
 
 | Komut | Ne yapar |
 | --- | --- |
-| `npm run dev` | Oyunu ve sunucuyu canlı yenilemeyle açar |
+| `npm run dev` | Sunucuyu ve oyunu açar, oyunu canlı yeniler |
 | `npm run build` | Tipleri denetler, siteyi ve sunucuyu `dist/` klasörüne derler |
 | `npm start` | Derlenen oyunu çalıştırır |
 | `npm test` | Kural, ağ ve otomatik kalite testlerini çalıştırır |
@@ -75,16 +76,34 @@ Oyunun arayüzü İngilizce.
 - Sınırdan ayrılmak için **kes** tuşunu basılı tut, bölgeyi almak için çizgiyi sağlam zeminde kapat.
 - Sınır seni yalnızca kalkanın bitene kadar korur: 55 saniye. Çizgi çekerken aldığın her darbe bir gemiye mal olur.
 - Küçük düşmanları aldığın bölgenin içine hapsedersen yok olurlar, kapsülleri hapsedersen toplarsın.
-- Sektörün % 75–80'ini alınca muhafız yok olur ve sıradaki sektöre geçersin.
+- Sektörün % 75–80'ini alınca kalan muhafızlar yok olur ve sıradaki sektöre geçersin.
 
 **Co-op** modunda bölge ortaktır. Gemisi biten pilot sonraki sektörde bir gemiyle geri döner.
 **Versus** üç dakika ya da alanın % 88'i alınana kadar sürer. En çok bölgesi olan kazanır. Rakibi çevrelersen yok olur, açık çizgisine değersen çizgisi tutuşur.
+
+### Zorluk
+
+Açılış ekranından seçilir. Çevrimiçi maçta zorluğu odayı kuran belirler, lobide herkes görür.
+
+| | Muhafız | Aynı anda saldıran | Ayrıca |
+| --- | :---: | :---: | --- |
+| **Easy** | 1 | 1 | |
+| **Medium** | 2 | 1 | % 6 daha hızlı, takviye daha erken gelir |
+| **Hard** | 3 | 2 | % 14 daha hızlı, bir küçük düşman fazla, takviye daha da erken |
+
+- Ek muhafızlar daha küçüktür ve ilk sektörden sonra hep daha önce karşılaştıklarından gelir. Biri saldırırken sırası gelmeyenler bekler.
+- Hiçbir muhafızın ulaşamadığı yer senindir. Çizgin muhafızların arasından geçerse büyük parça düşmanda kalır, küçük parçadaki muhafız yok olur ve 10.000 puan kazandırır.
+- En iyi skor ve açılan sektörler her zorluk için ayrı tutulur.
+
+![Hard zorlukta Asteroid Field: Abyss, Colossus ve Sentinel bir tarafa sıkışmış, gemi çizgi çekiyor](docs/hard.jpg)
+
+### Kapsüller
 
 | Kapsül | Etkisi |
 | --- | --- |
 | Overdrive | 12 saniye daha yüksek hız |
 | Shield | Kalkanı doldurur |
-| Stasis | Muhafızı, küçük düşmanları ve atışlarını 5 saniye dondurur |
+| Stasis | Muhafızları, küçük düşmanları ve atışlarını 5 saniye dondurur |
 | Lance | Gemin 10 saniye ateş eder |
 | Nova | Küçük düşmanları ve gelen atışları yok eder |
 | Extra Ship | Bir gemi daha |
@@ -123,17 +142,18 @@ Simülasyon belirlenimcidir, saniyede sabit 60 adımla çalışır ve çizimden 
 | `client/src/audio` | Sentezlenen efektler ve müzik |
 | `tests` | Simülasyon, ağ ve otomatik kalite |
 
-Kurcalamaya başlamak için iyi yerler: hızlar ve süreler [`shared/constants.ts`](shared/constants.ts), sektörler [`shared/levels.ts`](shared/levels.ts), muhafız saldırıları [`shared/bosses.ts`](shared/bosses.ts).
+Kurcalamaya başlamak için iyi yerler: hızlar ve süreler [`shared/constants.ts`](shared/constants.ts), sektörler [`shared/levels.ts`](shared/levels.ts), zorluk [`shared/difficulty.ts`](shared/difficulty.ts), muhafız saldırıları [`shared/bosses.ts`](shared/bosses.ts).
 
 - Sunucu saniyede 30 anlık görüntü yollar. Parçacıklar her oyuncunun kendi bilgisayarında kalır.
+- Muhafızlar ortak bir ışık havuzu kullanır, tekrar eden parçaları tek çağrıda çizilir. Üç muhafız bu yüzden neredeyse bir muhafız kadar hızlı çalışır.
 - Alınan zemin doğrudan simülasyonun ızgarasından çizilir. Yani ekranda gördüğün neyse sayılan da odur.
 - **Auto** kalite önce çözünürlüğü, ancak ondan sonra kalite düzeyini düşürür.
 - Safari, WebGPU bağlamı açılmadan önce ekrana boyanmış bir tuvali hiç göstermez. Bu yüzden tuvali sayfaya [`engine.ts`](client/src/gfx/engine.ts) kendisi ekler.
 
 ## Durum
 
-Baştan sona oynanabilir: tek kişilik veya co-op beş sektör, ayrıca versus. Üyelik, eşleştirme ve çevrimiçi skor tablosu yok.
-Mac'te Chrome'da ve Safari'nin motorunda, çevrimiçi iki oyuncuyla denendi. Firefox, gerçek telefonlar, oyun kolları ve dört kişilik maçlar henüz denenmedi; bildirimlerini bekliyoruz.
+Baştan sona oynanabilir: üç zorlukta, tek kişilik veya co-op beş sektör, ayrıca versus. Üyelik, eşleştirme ve çevrimiçi skor tablosu yok.
+Mac'te Chrome'da ve Safari'nin motorunda, çevrimiçi iki oyuncuyla denendi. Firefox, gerçek telefonlar, oyun kolları ve dört kişilik maçlar henüz denenmedi. Medium ve Hard otomatik pilotla dengelendi, henüz çok sayıda insanla değil. Bildirimlerini bekliyoruz.
 
 ## Katkıda bulunma
 

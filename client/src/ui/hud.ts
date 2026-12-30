@@ -1,7 +1,8 @@
 import { CAPTURABLE, SHIELD_SECONDS, TICK_RATE } from '../../../shared/constants.ts';
-import { LEVELS } from '../../../shared/levels.ts';
+import { DIFFICULTIES, MAX_GUARDIANS } from '../../../shared/difficulty.ts';
+import { LEVELS, guardianName, lineup } from '../../../shared/levels.ts';
 import { POWER_NAMES, Phase, PowerKind, type SimEvent } from '../../../shared/types.ts';
-import type { View } from '../game/view.ts';
+import { chief, type View } from '../game/view.ts';
 import { PLAYER_CSS } from '../gfx/space.ts';
 import { clock, css, h, num, put, two } from './dom.ts';
 import { powerIcon, shipIcon } from './glyphs.ts';
@@ -24,7 +25,8 @@ export class Hud {
   private shares: HTMLElement[] = [];
   private timer = h('div', { class: 'timer' });
   private bossName = h('span', { class: 'boss-name' });
-  private bossFill = h('i', { class: 'fill' });
+  /** One stretch of the bar per guardian. */
+  private bossBars: { el: HTMLElement; fill: HTMLElement }[] = [];
   private boss: HTMLElement;
   private shield: HTMLElement;
   private shieldFill = h('i', { class: 'fill' });
@@ -47,7 +49,11 @@ export class Hud {
   constructor(parent: HTMLElement, private project: Project) {
     for (let i = 0; i < 4; i++) this.shares.push(h('i', { class: 'share', style: `background:${PLAYER_CSS[i]}` }));
     const bar = h('div', { class: 'bar land' }, this.fill, ...this.shares, this.mark);
-    this.boss = h('div', { class: 'boss' }, this.bossName, h('div', { class: 'bar' }, this.bossFill));
+    for (let i = 0; i < MAX_GUARDIANS; i++) {
+      const fill = h('i', { class: 'fill' });
+      this.bossBars.push({ el: h('div', { class: 'bar' }, fill), fill });
+    }
+    this.boss = h('div', { class: 'boss' }, this.bossName, h('div', { class: 'boss-bars' }, ...this.bossBars.map((b) => b.el)));
     this.shield = h('div', { class: 'shield' }, h('span', null, 'SHIELD'), h('div', { class: 'bar' }, this.shieldFill), this.shieldSec);
     const tray = h('div', { class: 'tray' });
     for (const [kind] of TIMED) {
@@ -92,7 +98,8 @@ export class Hud {
   onEvent(e: SimEvent, v: View): void {
     if (e.t === 'capture' && e.cells > 0 && e.gain > 0.0004) {
       this.popup(e.x, e.y, `+${(e.gain * 100).toFixed(1)}%`, PLAYER_CSS[e.p], e.gain > 0.08);
-    } else if (e.t === 'power') this.popup(e.x, e.y, POWER_NAMES[e.kind], POWER_CSS[e.kind], false);
+    } else if (e.t === 'bossDie' && e.bonus) this.popup(e.x, e.y, `${guardianName(v.bosses[e.i].kind)} DOWN +${num(e.bonus)}`, PLAYER_CSS[e.p], true);
+    else if (e.t === 'power') this.popup(e.x, e.y, POWER_NAMES[e.kind], POWER_CSS[e.kind], false);
     else if (e.t === 'enemyDie' && e.p === v.self) this.popup(e.x, e.y, '+500', '#ffffff', false);
     else if (e.t === 'death' && v.mode === 'versus' && e.by === v.self && e.p !== v.self) this.popup(e.x, e.y, '+1500', PLAYER_CSS[v.self], true);
   }
@@ -128,8 +135,8 @@ export class Hud {
     if (v.phase === Phase.Intro) {
       const versus = v.mode === 'versus';
       const cut = v.mode === 'single' && v.level === LEVELS.length - 1 ? 3.1 : 2.1;
-      if (s < cut) this.announce(k + 'a', `SECTOR ${two(v.level + 1)}`, L.name, versus ? 'MOST TERRITORY WINS' : `SECURE ${Math.round(L.target * 100)}%`);
-      else if (s < cut + 1.9) this.announce(k + 'b', 'GUARDIAN', L.bossName, '', 'foe');
+      if (s < cut) this.announce(k + 'a', `SECTOR ${two(v.level + 1)}${v.difficulty ? ` / ${DIFFICULTIES[v.difficulty].name}` : ''}`, L.name, versus ? 'MOST TERRITORY WINS' : `SECURE ${Math.round(L.target * 100)}%`);
+      else if (s < cut + 1.9) this.announce(k + 'b', v.difficulty ? `${DIFFICULTIES[v.difficulty].guardians} GUARDIANS` : 'GUARDIAN', L.bossName, company(v), 'foe');
       else this.announce(k + 'c', '', '', '');
     } else if (v.phase === Phase.Play) {
       if (s < 1.1) this.announce(k + 'go', '', 'BREACH', '', 'go');
@@ -181,12 +188,17 @@ export class Hud {
     put(this.timer, clock(v.matchTicks));
     this.timer.classList.toggle('late', versus && playing && v.matchTicks < 15 * TICK_RATE);
 
-    // The guardian holds together only as long as it has room.
-    const b = v.boss;
-    put(this.bossName, LEVELS[v.level].bossName);
-    css(this.bossFill, 'transform', `scaleX(${b.alive ? Math.max(0.02, 1 - v.pct / v.target).toFixed(3) : 0})`);
+    // Guardians hold together only as long as they have room.
+    const b = chief(v);
+    put(this.bossName, b === v.bosses[0] ? LEVELS[v.level].bossName : guardianName(b.kind));
+    const room = `scaleX(${Math.max(0.02, 1 - v.pct / v.target).toFixed(3)})`;
+    v.bosses.forEach((o, i) => {
+      const { el, fill } = this.bossBars[i];
+      el.hidden = !o.active;
+      css(fill, 'transform', o.alive ? room : 'scaleX(0)');
+      el.classList.toggle('stunned', o.stun > 0 || v.freeze > 0);
+    });
     this.boss.classList.toggle('dead', !b.alive);
-    this.boss.classList.toggle('stunned', b.stun > 0 || v.freeze > 0);
 
     const low = me.alive && me.shield < 0.2;
     css(this.shieldFill, 'transform', `scaleX(${me.shield.toFixed(3)})`);
@@ -240,4 +252,12 @@ export class Hud {
       r.el.classList.toggle('self', p.slot === v.self);
     }
   }
+}
+
+/** The line under a guardian's name that says who came along. */
+function company(v: View): string {
+  const [own, ...escorts] = lineup(v.level, v.difficulty);
+  if (!escorts.length) return '';
+  if (escorts[0] === own) return escorts.length > 1 ? `WITH TWO MORE ${guardianName(own)}S` : `WITH ANOTHER ${guardianName(own)}`;
+  return `WITH ${escorts.map((k) => LEVELS[k].bossName).join(' AND ')}`;
 }

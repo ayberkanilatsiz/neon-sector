@@ -102,10 +102,11 @@ export type SimEvent =
   | { t: 'fire'; x: number; y: number; kind: ShotKind; a: number }
   | { t: 'power'; p: number; kind: PowerKind; x: number; y: number }
   | { t: 'powerSpawn'; kind: PowerKind; x: number; y: number }
-  | { t: 'boss'; state: BossState; x: number; y: number }
-  | { t: 'bossPhase'; phase: number; x: number; y: number }
-  | { t: 'bossHit'; x: number; y: number }
-  | { t: 'bossDie'; x: number; y: number; p: number }
+  | { t: 'boss'; i: number; state: BossState; x: number; y: number }
+  | { t: 'bossPhase'; i: number; phase: number; x: number; y: number }
+  | { t: 'bossHit'; i: number; x: number; y: number }
+  /** `i` is the guardian's place in the sector. `last` marks the one whose fall ends it. */
+  | { t: 'bossDie'; i: number; x: number; y: number; p: number; bonus: number; last: boolean }
   | { t: 'phase'; phase: Phase; level: number }
   | { t: 'level'; level: number };
 
@@ -182,6 +183,10 @@ export interface PowerState {
 
 export interface Boss {
   kind: BossKind;
+  /** Place in `World.bosses`: 0 is the sector's own guardian, the others are escorts. */
+  slot: number;
+  /** Size next to a guardian on its home ground. */
+  scale: number;
   alive: boolean;
   x: number;
   y: number;

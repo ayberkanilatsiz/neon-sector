@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Autopilot } from '../shared/bot.ts';
+import { parseProfile } from '../client/src/game/profile.ts';
 import { CAPTURABLE, EMPTY, GRID_H, GRID_N, GRID_W, SPARK_SPEED } from '../shared/constants.ts';
+import { DIFFICULTIES, GUARDIAN_BONUS, type Difficulty } from '../shared/difficulty.ts';
 import { decodeOwners, encodeOwners, idx } from '../shared/grid.ts';
-import { LEVELS } from '../shared/levels.ts';
+import { LEVELS, lineup } from '../shared/levels.ts';
 import { Rng, datan2, dcos, dsin } from '../shared/math.ts';
-import { Dir, Phase, PowerKind, type Mode, type SimEvent } from '../shared/types.ts';
+import { BossState, Dir, Phase, PowerKind, type Mode, type SimEvent } from '../shared/types.ts';
 import { World } from '../shared/world.ts';
 
-function make(mode: Mode = 'single', n = 1, level = 0, seed = 7): World {
-  const w = new World({ mode, seed, level, players: Array.from({ length: n }, (_, slot) => ({ slot, name: 'P' + slot })) });
+function make(mode: Mode = 'single', n = 1, level = 0, seed = 7, difficulty: Difficulty = 0): World {
+  const w = new World({ mode, seed, level, difficulty, players: Array.from({ length: n }, (_, slot) => ({ slot, name: 'P' + slot })) });
   while (w.phase === Phase.Intro) w.step();
   return w;
 }
 /** A world with every hostile thing parked out of the way. */
-function calm(mode: Mode = 'single', n = 1): World {
-  const w = make(mode, n);
+function calm(mode: Mode = 'single', n = 1, difficulty: Difficulty = 0): World {
+  const w = make(mode, n, 0, 7, difficulty);
   for (const e of w.enemies) e.active = false;
   for (const p of w.powers) p.active = false;
   w.freeze = 1e9;
@@ -228,6 +230,99 @@ test('versus: ramming a rival trail ignites it', () => {
   assert.equal(b.alive, true);
 });
 
+/** Three guardians, frozen: the sector's own and one escort on the left, one escort on the right. */
+function parted(mode: Mode = 'single', n = 1): World {
+  const w = calm(mode, n, 2);
+  [[40, 30], [60, 60], [140, 40]].forEach(([x, y], i) => Object.assign(w.bosses[i], { x, y }));
+  const p = w.players[0];
+  hold(w, 0, p.cx < 110 ? Dir.Right : Dir.Left, Math.abs(110 - p.cx), false);
+  w.events.length = 0;
+  return w;
+}
+
+test('each difficulty brings its guardians, and Easy brings one', () => {
+  for (let level = 0; level < LEVELS.length; level++) {
+    for (const d of [0, 1, 2] as Difficulty[]) {
+      const w = make('single', 1, level, 7, d);
+      assert.equal(w.bosses.length, [1, 2, 3][d]);
+      assert.deepEqual(w.bosses.map((b) => b.kind), lineup(level, d));
+      assert.equal(w.boss.kind, LEVELS[level].boss);
+    }
+  }
+});
+
+test('a cut between guardians destroys those on the smaller side and pays for it', () => {
+  const w = parted();
+  const p = w.players[0];
+  hold(w, 0, Dir.Up, GRID_H - 1);
+  assert.deepEqual(w.bosses.map((b) => b.alive), [true, true, false]);
+  const falls = w.events.filter((e) => e.t === 'bossDie');
+  assert.equal(falls.length, 1);
+  assert.ok(falls[0].t === 'bossDie' && falls[0].i === 2 && falls[0].bonus === GUARDIAN_BONUS && !falls[0].last);
+  assert.ok(p.score > GUARDIAN_BONUS);
+  assert.equal(w.phase, Phase.Play);
+  // The right side is ours, the left is untouched.
+  assert.notEqual(w.grid.ownerAt(140, 40), EMPTY);
+  assert.equal(w.grid.ownerAt(40, 30), EMPTY);
+  assert.equal(w.grid.ownerAt(60, 60), EMPTY);
+});
+
+test('ground without a guardian is captured even when it is the larger side', () => {
+  const w = parted();
+  Object.assign(w.bosses[0], { x: 140, y: 20 });
+  Object.assign(w.bosses[1], { x: 140, y: 70 });
+  hold(w, 0, Dir.Up, GRID_H - 1);
+  assert.equal(w.bosses.every((b) => b.alive), true);
+  assert.notEqual(w.grid.ownerAt(50, 50), EMPTY);
+  assert.ok(w.pct > 0.5);
+});
+
+test('the sector lives on after its own guardian falls, and ends with one last explosion', () => {
+  const w = parted();
+  Object.assign(w.bosses[0], { x: 140, y: 40 });
+  Object.assign(w.bosses[2], { x: 30, y: 30 });
+  hold(w, 0, Dir.Up, GRID_H - 1);
+  assert.deepEqual(w.bosses.map((b) => b.alive), [false, true, true]);
+  assert.equal(w.boss, w.bosses[1]);
+  assert.equal(w.phase, Phase.Play);
+  w.events.length = 0;
+  Object.assign(w.bosses[1], { x: 6, y: 6 });
+  Object.assign(w.bosses[2], { x: 6, y: 20 });
+  hold(w, 0, Dir.Left, 80, false);
+  hold(w, 0, Dir.Down, GRID_H - 1);
+  assert.equal(w.phase, Phase.Clear);
+  const falls = w.events.filter((e) => e.t === 'bossDie') as Extract<SimEvent, { t: 'bossDie' }>[];
+  assert.equal(falls.length, 2);
+  assert.equal(falls.filter((e) => e.last).length, 1);
+  assert.equal(falls.every((e) => e.bonus === 0), true);
+});
+
+test('guardians take turns: no more of them attack at once than the difficulty allows', () => {
+  for (const d of [1, 2] as Difficulty[]) {
+    for (let level = 0; level < LEVELS.length; level++) {
+      const w = make('single', 1, level, 31 + level, d);
+      const calmStates: number[] = [BossState.Drift, BossState.Transform];
+      let most = 0;
+      for (let t = 0; t < 60 * 40; t++) {
+        w.players[0].shield = 1;
+        w.step();
+        w.events.length = 0;
+        most = Math.max(most, w.bosses.filter((b) => b.alive && !calmStates.includes(b.state)).length);
+      }
+      assert.equal(most, DIFFICULTIES[d].attackers, `sector ${level + 1}, ${DIFFICULTIES[d].name}`);
+    }
+  }
+});
+
+test('progress saved before difficulties existed counts as Easy', () => {
+  const old = parseProfile('{"name":"ACE","ship":2,"best":41200,"reached":3,"music":0.5,"effects":0.5,"taught":true}');
+  assert.deepEqual([old.best, old.reached, old.difficulty], [[41200, 0, 0], [3, 0, 0], 0]);
+  const now = parseProfile(JSON.stringify({ ...old, difficulty: 2, best: [1, 2, 3], reached: [4, 9, -1] }));
+  assert.deepEqual([now.best, now.reached, now.difficulty], [[1, 2, 3], [4, 4, 0], 2]);
+  assert.equal(parseProfile('{"difficulty":7}').difficulty, 0);
+  assert.equal(parseProfile('not json').best.length, 3);
+});
+
 test('ownership maps survive the wire format', () => {
   const rng = new Rng(3);
   const src = Uint8Array.from({ length: GRID_N }, () => rng.int(6));
@@ -236,11 +331,12 @@ test('ownership maps survive the wire format', () => {
   assert.deepEqual(dst, src);
 });
 
-for (const [mode, n] of [['single', 1], ['coop', 4], ['versus', 4]] as [Mode, number][]) {
+// Easy in every mode, then the crowded sectors solo and with a full house.
+for (const [mode, n, difficulty] of [['single', 1, 0], ['coop', 4, 0], ['versus', 4, 0], ['single', 1, 1], ['single', 1, 2], ['coop', 4, 2], ['versus', 4, 2]] as [Mode, number, Difficulty][]) {
   for (let level = 0; level < LEVELS.length; level++) {
-    test(`${mode} on ${LEVELS[level].bossName}: invariants hold and replays are identical`, () => {
+    test(`${mode}, ${DIFFICULTIES[difficulty].name}, on ${LEVELS[level].bossName}: invariants hold and replays are identical`, () => {
       const run = () => {
-        const w = make(mode, n, level, 1000 + level);
+        const w = make(mode, n, level, 1000 + level, difficulty);
         const rng = new Rng(99 + level);
         const bots = w.players.slice(0, n).map((p) => new Autopilot(p.slot, () => rng.next()));
         const reach = new Uint8Array(GRID_N);
@@ -251,9 +347,9 @@ for (const [mode, n] of [['single', 1], ['coop', 4], ['versus', 4]] as [Mode, nu
           for (const e of w.events) if (e.t === 'capture') caps++;
           w.events.length = 0;
           if (t % 40 === 0 && w.phase === Phase.Play) {
-            // Hostile space is always one connected region that contains the boss.
+            // Hostile space is always one connected region that contains every guardian left.
             const g = w.grid;
-            assert.equal(g.ownerAt(w.boss.x, w.boss.y), EMPTY);
+            for (const b of w.bosses) if (b.alive) assert.equal(g.ownerAt(b.x, b.y), EMPTY);
             const n = g.flood(idx(Math.round(w.boss.x), Math.round(w.boss.y)), reach);
             assert.equal(n, CAPTURABLE - g.filled);
             for (const p of w.players) {

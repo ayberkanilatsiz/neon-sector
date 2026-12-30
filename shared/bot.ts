@@ -30,10 +30,10 @@ export class Autopilot {
       t = Math.max(0, t - left);
     }
     let r = 99;
-    const b = w.boss;
-    if (b.alive) {
+    for (const b of w.bosses) {
+      if (!b.alive) continue;
       const slow = b.state === BossState.Drift || b.state === BossState.Dash ? 1 : 0.3;
-      r = Math.hypot(b.x + b.vx * t * slow - x, b.y + b.vy * t * slow - y) - b.r - t * 2.5;
+      r = Math.min(r, Math.hypot(b.x + b.vx * t * slow - x, b.y + b.vy * t * slow - y) - b.r - t * 2.5);
       for (let i = 0; i < b.segs; i++) r = Math.min(r, Math.hypot(b.segX[i] - x, b.segY[i] - y) - 4 - t * 4);
       if (b.state === BossState.BeamCharge || b.state === BossState.Beam) {
         const c = Math.cos(b.beamA), s = Math.sin(b.beamA);

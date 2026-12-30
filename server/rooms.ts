@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { Server, Socket } from 'socket.io';
 import { MAX_PLAYERS, TICKS, TICK_RATE } from '../shared/constants.ts';
+import { asDifficulty, type Difficulty } from '../shared/difficulty.ts';
 import {
   PROTOCOL, SNAP_EVERY, cleanName, encodeSnapshot,
   type ClientEvents, type JoinReply, type Lobby, type NetMode, type ServerEvents,
@@ -50,7 +51,7 @@ class Room {
   private inputs = { a: 0, b: 0, cut: false };
   private rate = { t: 0, n: 0, v: TICK_RATE };
 
-  constructor(readonly io: Io, readonly code: string, readonly mode: NetMode, readonly open: boolean) {}
+  constructor(readonly io: Io, readonly code: string, readonly mode: NetMode, readonly open: boolean, public difficulty: Difficulty) {}
 
   get tickRate(): number {
     return this.rate.v;
@@ -61,7 +62,7 @@ class Room {
 
   lobby(): Lobby {
     return {
-      code: this.code, mode: this.mode, open: this.open, state: this.state,
+      code: this.code, mode: this.mode, difficulty: this.difficulty, open: this.open, state: this.state,
       startsIn: this.state === 'starting' ? Math.max(0, this.startAt - performance.now()) : 0,
       players: this.members.map((m, i) => ({ slot: m.slot, name: m.name, ready: m.ready, host: i === 0, online: m.socket !== null })),
     };
@@ -96,6 +97,14 @@ class Room {
     this.announce();
   }
 
+  /** The host picks the difficulty. Whoever was ready agreed to something else, so ask again. */
+  setDifficulty(m: Member, d: Difficulty): void {
+    if (this.state === 'playing' || m !== this.members[0] || d === this.difficulty) return;
+    this.difficulty = d;
+    for (const o of this.members) o.ready = false;
+    this.review();
+  }
+
   /** Everyone ready, two or more aboard: start counting. Anything else stops the count. */
   review(): void {
     if (this.state !== 'playing') {
@@ -110,7 +119,7 @@ class Room {
 
   private launch(now: number): void {
     this.state = 'playing';
-    this.world = new World({ mode: this.mode, seed: randomInt(1, 2 ** 31), players: this.members.map((m) => ({ slot: m.slot, name: m.name })), level: this.mode === 'versus' ? randomInt(0, 5) : 0 });
+    this.world = new World({ mode: this.mode, difficulty: this.difficulty, seed: randomInt(1, 2 ** 31), players: this.members.map((m) => ({ slot: m.slot, name: m.name })), level: this.mode === 'versus' ? randomInt(0, 5) : 0 });
     this.nextTick = now;
     this.sentVersion = -1;
     this.pending = [];
@@ -122,7 +131,7 @@ class Room {
       m.filling = true;
       m.last = 0;
       m.ready = false;
-      m.socket?.emit('start', { level: this.world.level, slot: m.slot });
+      m.socket?.emit('start', { level: this.world.level, slot: m.slot, difficulty: this.difficulty });
     }
     this.announce();
   }
@@ -217,12 +226,12 @@ class Room {
 export function hostRooms(io: Io): { stop(): void; rooms: Map<string, Room> } {
   const rooms = new Map<string, Room>();
 
-  const open = (mode: NetMode, pub: boolean): Room | null => {
+  const open = (mode: NetMode, pub: boolean, difficulty: Difficulty): Room | null => {
     if (rooms.size >= MAX_ROOMS) return null;
     let code = '';
     do code = Array.from({ length: 4 }, () => LETTERS[randomInt(LETTERS.length)]).join('');
     while (rooms.has(code));
-    const r = new Room(io, code, mode, pub);
+    const r = new Room(io, code, mode, pub, difficulty);
     rooms.set(code, r);
     return r;
   };
@@ -246,7 +255,7 @@ export function hostRooms(io: Io): { stop(): void; rooms: Map<string, Room> } {
     socket.on('create', (q, cb) => {
       if (typeof cb !== 'function') return;
       if (stale(q) || !isMode(q.mode)) return cb({ ok: false, error: 'VERSION MISMATCH - RELOAD THE PAGE' });
-      const r = open(q.mode, false);
+      const r = open(q.mode, false, asDifficulty(q.difficulty));
       if (!r) return cb({ ok: false, error: 'SERVER IS FULL' });
       seat(r, q.name, cb);
     });
@@ -262,9 +271,12 @@ export function hostRooms(io: Io): { stop(): void; rooms: Map<string, Room> } {
     socket.on('quick', (q, cb) => {
       if (typeof cb !== 'function') return;
       if (stale(q) || !isMode(q.mode)) return cb({ ok: false, error: 'VERSION MISMATCH - RELOAD THE PAGE' });
+      // The fullest open room at the wanted difficulty, or the fullest one at all: company comes first.
+      const want = asDifficulty(q.difficulty);
+      const rank = (c: Room) => c.members.length + (c.difficulty === want ? MAX_PLAYERS : 0);
       let r: Room | null = null;
-      for (const c of rooms.values()) if (c.open && c.mode === q.mode && c.state !== 'playing' && !c.full && (!r || c.members.length > r.members.length)) r = c;
-      r ??= open(q.mode, true);
+      for (const c of rooms.values()) if (c.open && c.mode === q.mode && c.state !== 'playing' && !c.full && (!r || rank(c) > rank(r))) r = c;
+      r ??= open(q.mode, true, want);
       if (!r) return cb({ ok: false, error: 'SERVER IS FULL' });
       seat(r, q.name, cb);
     });
@@ -292,6 +304,9 @@ export function hostRooms(io: Io): { stop(): void; rooms: Map<string, Room> } {
     });
     socket.on('ship', (slot) => {
       if (room && me) room.pick(me, slot);
+    });
+    socket.on('difficulty', (d) => {
+      if (room && me) room.setDifficulty(me, asDifficulty(d));
     });
     socket.on('leave', leave);
     socket.on('i', (seq, inputs) => {

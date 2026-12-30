@@ -1,16 +1,17 @@
 import { io, type Socket } from 'socket.io-client';
 import { DT, EMPTY, GRID_N, GRID_W, MAX_PLAYERS, PLAYER_BOOST, PLAYER_SPEED, SPARK_SPEED, TICK_RATE } from '../../../shared/constants.ts';
+import { MAX_GUARDIANS, type Difficulty } from '../../../shared/difficulty.ts';
 import { Grid, MOVE_CANCEL, MOVE_CLOSE, MOVE_CUT, decodeOwners, moverX, moverY, stepMove, type Mover } from '../../../shared/grid.ts';
 import { wrapAngle } from '../../../shared/math.ts';
 import {
   PROTOCOL, decodeSnapshot, expandCorners,
-  type ClientEvents, type JoinReply, type Lobby, type NetMode, type ServerEvents, type SnapPlayer, type Snapshot,
+  type ClientEvents, type JoinReply, type Lobby, type NetMode, type ServerEvents, type SnapBoss, type SnapPlayer, type Snapshot,
 } from '../../../shared/net.ts';
 import { DX, DY, Phase, packInput, unpackInput, type Input, type SimEvent } from '../../../shared/types.ts';
-import { LEVELS } from '../../../shared/levels.ts';
+import { LEVELS, lineup } from '../../../shared/levels.ts';
 import { VERSUS_FILL } from '../../../shared/constants.ts';
 import { placeShip } from './local.ts';
-import { MAX_TRAIL_POINTS, createView, type PlayerView, type Session, type View } from './view.ts';
+import { MAX_TRAIL_POINTS, createView, type BossView, type PlayerView, type Session, type View } from './view.ts';
 
 const MS = 1000 / TICK_RATE;
 /** Remote ships are shown this many ticks in the past, plus measured jitter. */
@@ -27,7 +28,7 @@ export class Link {
   private token = '';
   private timer = 0;
   onLobby: (l: Lobby | null) => void = () => {};
-  onStart: (q: { level: number; slot: number }) => void = () => {};
+  onStart: (q: { level: number; slot: number; difficulty: Difficulty }) => void = () => {};
   onSnapshot: (data: ArrayBuffer | Uint8Array, events: SimEvent[]) => void = () => {};
   /** The seat is gone for good. */
   onLost: (why: string) => void = () => {};
@@ -110,20 +111,23 @@ export class Link {
     this.lobby = r.lobby;
     return r.lobby;
   }
-  create(mode: NetMode, name: string): Promise<Lobby> {
-    return this.seat((cb) => this.socket.emit('create', { v: PROTOCOL, mode, name }, cb));
+  create(mode: NetMode, difficulty: Difficulty, name: string): Promise<Lobby> {
+    return this.seat((cb) => this.socket.emit('create', { v: PROTOCOL, mode, difficulty, name }, cb));
   }
   join(code: string, name: string): Promise<Lobby> {
     return this.seat((cb) => this.socket.emit('join', { v: PROTOCOL, code, name }, cb));
   }
-  quick(mode: NetMode, name: string): Promise<Lobby> {
-    return this.seat((cb) => this.socket.emit('quick', { v: PROTOCOL, mode, name }, cb));
+  quick(mode: NetMode, difficulty: Difficulty, name: string): Promise<Lobby> {
+    return this.seat((cb) => this.socket.emit('quick', { v: PROTOCOL, mode, difficulty, name }, cb));
   }
   ready(v: boolean): void {
     this.socket.emit('ready', v);
   }
   pick(slot: number): void {
     this.socket.emit('ship', slot);
+  }
+  setDifficulty(d: Difficulty): void {
+    this.socket.emit('difficulty', d);
   }
   leave(): void {
     this.token = '';
@@ -170,14 +174,15 @@ export class NetSession implements Session {
   private offset = -Infinity;
   private jitter = 0;
   private near = new Map<number, Ghost>();
-  private bossAt: Ghost = { x: 84, y: 48, seen: 0 };
+  private bossAt: Ghost[] = Array.from({ length: MAX_GUARDIANS }, () => ({ x: 84, y: 48, seen: 0 }));
   private frame = 0;
   private tmp: Input = { a: 0, b: 0, cut: false };
   private scratch: number[] = [];
 
-  constructor(private link: Link, mode: NetMode, private slot: number, level: number, names: { slot: number; name: string }[]) {
+  constructor(private link: Link, mode: NetMode, private slot: number, level: number, difficulty: Difficulty, names: { slot: number; name: string }[]) {
     const v = this.view;
     v.mode = mode;
+    v.difficulty = difficulty;
     v.self = slot;
     v.level = level;
     v.target = mode === 'versus' ? VERSUS_FILL : LEVELS[level].target;
@@ -185,7 +190,8 @@ export class NetSession implements Session {
     this.grid.reset();
     this.truth.set(this.grid.owner);
     for (const n of names) v.players[n.slot].name = n.name;
-    v.boss.kind = LEVELS[level].boss;
+    // The line-up is known before the first snapshot arrives, so the set can be dressed for it.
+    lineup(level, difficulty).forEach((kind, i) => Object.assign(v.bosses[i], { active: true, kind }));
     link.onSnapshot = (d, e) => this.receive(decodeSnapshot(d), e, performance.now());
     link.onResume = () => this.resync();
   }
@@ -504,7 +510,16 @@ export class NetSession implements Session {
       if (q) Object.assign(d, q);
     }
 
-    const b = s.boss, o = old.boss, d = v.boss;
+    for (let i = 0; i < v.bosses.length; i++) {
+      const b = s.bosses[i], d = v.bosses[i];
+      d.active = !!b;
+      if (b) this.guardian(b, old.bosses[i] ?? b, d, this.bossAt[i], still, lead, gap, k);
+      else d.alive = false;
+    }
+  }
+
+  private guardian(b: SnapBoss, o: SnapBoss, d: BossView, q: Ghost, still: boolean, lead: number, gap: number, k: number): void {
+    const g = this.view.grid;
     const same = o.kind === b.kind && o.alive && b.alive;
     const f = same && !still ? lead / gap : 0;
     let x = b.x + (b.x - o.x) * f, y = b.y + (b.y - o.y) * f;
@@ -512,7 +527,6 @@ export class NetSession implements Session {
       x = b.x;
       y = b.y;
     }
-    const q = this.bossAt;
     if (Math.abs(q.x - x) + Math.abs(q.y - y) > 16) {
       q.x = x;
       q.y = y;

@@ -1,10 +1,11 @@
 import { GRID_W, MAX_PLAYERS, MAX_SEGMENTS } from './constants.ts';
 import { decodeOwners, encodeOwners } from './grid.ts';
-import type { Mode, PlayerState, SimEvent } from './types.ts';
+import type { Difficulty } from './difficulty.ts';
+import type { Boss, Mode, PlayerState, SimEvent } from './types.ts';
 import type { World } from './world.ts';
 
 /** Bumped whenever client and server stop understanding each other. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 /** Simulation ticks between snapshots. */
 export const SNAP_EVERY = 2;
 export const NAME_MAX = 12;
@@ -20,6 +21,8 @@ export interface LobbyPlayer {
 export interface Lobby {
   code: string;
   mode: NetMode;
+  /** Set by the host. */
+  difficulty: Difficulty;
   open: boolean;
   state: 'lobby' | 'starting' | 'playing';
   /** Milliseconds until launch while `starting`. */
@@ -30,12 +33,14 @@ export type Reply<T> = ({ ok: true } & T) | { ok: false; error: string };
 export type JoinReply = Reply<{ slot: number; token: string; lobby: Lobby }>;
 
 export interface ClientEvents {
-  create: (q: { v: number; mode: NetMode; name: string }, cb: (r: JoinReply) => void) => void;
+  create: (q: { v: number; mode: NetMode; difficulty: Difficulty; name: string }, cb: (r: JoinReply) => void) => void;
   join: (q: { v: number; code: string; name: string }, cb: (r: JoinReply) => void) => void;
-  quick: (q: { v: number; mode: NetMode; name: string }, cb: (r: JoinReply) => void) => void;
+  quick: (q: { v: number; mode: NetMode; difficulty: Difficulty; name: string }, cb: (r: JoinReply) => void) => void;
   resume: (q: { code: string; token: string }, cb: (r: JoinReply) => void) => void;
   ready: (ready: boolean) => void;
   ship: (slot: number) => void;
+  /** Host only. */
+  difficulty: (d: Difficulty) => void;
   leave: () => void;
   /** Sequence number of the first input in the batch, then one packed input per tick. */
   i: (seq: number, inputs: number[]) => void;
@@ -45,7 +50,7 @@ export interface ServerEvents {
   lobby: (l: Lobby) => void;
   /** The caller's slot changed (ship pick). */
   slot: (slot: number) => void;
-  start: (q: { level: number; slot: number }) => void;
+  start: (q: { level: number; slot: number; difficulty: Difficulty }) => void;
   s: (state: ArrayBuffer | Uint8Array, events: SimEvent[]) => void;
 }
 
@@ -68,7 +73,7 @@ export interface SnapBoss {
 }
 export interface Snapshot {
   tick: number; level: number; phase: number; phaseT: number; pct: number; matchTicks: number; freeze: number; winner: number;
-  players: SnapPlayer[]; enemies: SnapEnemy[]; shots: SnapShot[]; powers: SnapPower[]; boss: SnapBoss;
+  players: SnapPlayer[]; enemies: SnapEnemy[]; shots: SnapShot[]; powers: SnapPower[]; bosses: SnapBoss[];
   version: number;
   /** Ownership map, only present when it changed. */
   owners: Uint8Array | null;
@@ -190,7 +195,20 @@ export function encodeSnapshot(w: World, acks: number[], withGrid: boolean): Uin
     u8(p.y);
   }
 
-  const b = w.boss;
+  u8(w.bosses.length);
+  for (const b of w.bosses) guardian(b);
+
+  u16(w.grid.version & 65535);
+  if (withGrid) {
+    const g = encodeOwners(w.grid.owner);
+    u16(g.length);
+    new Uint8Array(buf, o, g.length).set(g);
+    o += g.length;
+  } else u16(0);
+  return new Uint8Array(buf.slice(0, o));
+}
+
+function guardian(b: Boss): void {
   u8(b.kind | (b.alive ? 8 : 0) | (b.phase << 4));
   pos(b.x);
   pos(b.y);
@@ -209,15 +227,6 @@ export function encodeSnapshot(w: World, acks: number[], withGrid: boolean): Uin
     pos(b.segX[i]);
     pos(b.segY[i]);
   }
-
-  u16(w.grid.version & 65535);
-  if (withGrid) {
-    const g = encodeOwners(w.grid.owner);
-    u16(g.length);
-    new Uint8Array(buf, o, g.length).set(g);
-    o += g.length;
-  } else u16(0);
-  return new Uint8Array(buf.slice(0, o));
 }
 
 export function decodeSnapshot(data: ArrayBuffer | Uint8Array): Snapshot {
@@ -259,19 +268,23 @@ export function decodeSnapshot(data: ArrayBuffer | Uint8Array): Snapshot {
   const powers: SnapPower[] = [];
   for (let n = r8(); n > 0; n--) powers.push({ id: r16(), kind: r8(), x: r8(), y: r8() });
 
-  const k = r8();
-  const boss: SnapBoss = {
-    kind: k & 7, alive: !!(k & 8), phase: k >> 4, x: rp(), y: rp(), a: ra(), r: r16() / 1024, r0: r16() / 1024, state: r8(), st: r16(), left: ri(),
-    beamA: ra(), beamLen: rp(), field: rp(), stun: r8(), segs: r8(), segX: [], segY: [],
-  };
-  for (let i = 0; i < Math.min(boss.segs, MAX_SEGMENTS); i++) {
-    boss.segX.push(rp());
-    boss.segY.push(rp());
+  const bosses: SnapBoss[] = [];
+  for (let n = r8(); n > 0; n--) {
+    const k = r8();
+    const b: SnapBoss = {
+      kind: k & 7, alive: !!(k & 8), phase: k >> 4, x: rp(), y: rp(), a: ra(), r: r16() / 1024, r0: r16() / 1024, state: r8(), st: r16(), left: ri(),
+      beamA: ra(), beamLen: rp(), field: rp(), stun: r8(), segs: r8(), segX: [], segY: [],
+    };
+    for (let i = 0; i < Math.min(b.segs, MAX_SEGMENTS); i++) {
+      b.segX.push(rp());
+      b.segY.push(rp());
+    }
+    bosses.push(b);
   }
   const version = r16();
   const len = r16();
   const owners = len ? new Uint8Array(R.buffer, R.byteOffset + q, len) : null;
-  return { tick, level, phase, phaseT, pct, matchTicks, freeze, winner, players, enemies, shots, powers, boss, version, owners };
+  return { tick, level, phase, phaseT, pct, matchTicks, freeze, winner, players, enemies, shots, powers, bosses, version, owners };
 }
 export { decodeOwners };
 

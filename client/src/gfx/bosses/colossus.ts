@@ -1,11 +1,11 @@
-import { Color, Group, Mesh, PlaneGeometry, SphereGeometry, Vector3, type BufferGeometry } from 'three/webgpu';
+import { Color, Euler, Group, Mesh, PlaneGeometry, SphereGeometry, Vector3, type BufferGeometry } from 'three/webgpu';
 import { BossState } from '../../../../shared/types.ts';
 import type { BossView, View } from '../../game/view.ts';
 import { g } from '../globals.ts';
 import { Kit, M, glow, surf } from '../kit.ts';
 import { energyMaterial } from '../materials.ts';
 import { Fn, type N, abs, float, smoothstep, uniform, uv, vec3 } from '../tsl.ts';
-import { BossModel, aimQuat, plasmaMaterial, type BossContext } from './base.ts';
+import { BossModel, aimQuat, plasmaMaterial, type BossContext, type Scatter } from './base.ts';
 
 const AMBER = 0xff8a1f;
 const PLATE = surf(0x6b4a30, 0.85, 0.36);
@@ -20,10 +20,9 @@ interface Leg {
   from: Vector3;
   to: Vector3;
   step: number;
-  femur: Mesh;
-  tibia: Mesh;
-  rod: Mesh;
 }
+
+const _e = new Euler();
 
 /** BOSS 03: a walking siege crab. Forward is -Z in model space. */
 export class Colossus extends BossModel {
@@ -31,7 +30,11 @@ export class Colossus extends BossModel {
   private legs: Leg[] = [];
   private arms: { root: Group; fore: Group; jaw: Mesh; side: number }[] = [];
   private guns: { yaw: Group; barrel: Mesh; side: number; kick: number }[] = [];
-  private flaps: Mesh[] = [];
+  /** Everything that comes in sixes is one draw call per kind. */
+  private femurs: Scatter;
+  private tibias: Scatter;
+  private rods: Scatter;
+  private flaps: Scatter;
   private lane: Mesh;
   private uLane = { on: uniform(0) as N, len: uniform(1) as N };
   private yaw = 0;
@@ -74,15 +77,8 @@ export class Colossus extends BossModel {
 
     // Blast doors around the reactor: they lift as the machine overheats.
     const flap = new Kit().plate([[-0.19, 0.02], [0.19, 0.02], [0.12, 0.33], [-0.12, 0.33]], 0.07, PLATE, {}, 0.025).bar(0.16, 0.02, 0.02, glow(AMBER, 3), { p: [0, 0.045, 0.2] });
-    const fg = flap.build();
-    for (let i = 0; i < 6; i++) {
-      const p = new Group();
-      const a = (i / 6) * Math.PI * 2;
-      p.position.set(Math.sin(a) * 0.42, 1.12, 0.08 + Math.cos(a) * 0.42);
-      p.rotation.y = a + Math.PI;
-      this.body.add(p);
-      this.flaps.push(this.part(fg, p));
-    }
+    this.flaps = this.scatter(flap.build(), 6, this.body);
+    this.flaps.pos.forEach((p, i) => p.set(Math.sin((i / 6) * Math.PI * 2) * 0.42, 1.12, 0.08 + Math.cos((i / 6) * Math.PI * 2) * 0.42));
 
     // Legs. Bones point down -Z so they can simply be aimed at their next joint.
     const femur = new Kit()
@@ -95,14 +91,15 @@ export class Colossus extends BossModel {
       .plate([[-0.07, 0.42], [0.07, 0.42], [0.06, 0], [-0.06, 0]], 0.06, PLATE, { p: [0, 0.1, 0] }, 0.02)
       .cyl(0.02, 0.05, 0.2, M.titanium, { p: [0, 0, -0.56], r: [Math.PI / 2, 0, 0] }, 8);
     const rod = new Kit().cyl(0.032, 0.032, 1, M.titanium, { r: [Math.PI / 2, 0, 0] }, 8).cyl(0.055, 0.055, 0.5, M.steel, { p: [0, 0, 0.24], r: [Math.PI / 2, 0, 0] }, 10);
-    const [fgeo, tgeo, rgeo] = [femur.build(), tibia.build(), rod.build()];
+    this.femurs = this.scatter(femur.build(), 6);
+    this.tibias = this.scatter(tibia.build(), 6);
+    this.rods = this.scatter(rod.build(), 6);
     for (const side of [1, -1]) {
       for (let i = 0; i < 3; i++) {
         const z = -0.12 + i * 0.44;
         this.legs.push({
           side, hip: new Vector3(side * 1.02, 0.55, z * 0.9), rest: new Vector3(side * (1.92 - Math.abs(i - 1) * 0.12), 0.04, z * 1.9 - 0.18),
           foot: new Vector3(1e6, 0, 0), from: new Vector3(), to: new Vector3(), step: 1,
-          femur: this.part(fgeo), tibia: this.part(tgeo), rod: this.part(rgeo),
         });
       }
     }
@@ -209,17 +206,20 @@ export class Colossus extends BossModel {
       const ang = Math.acos(Math.max(-1, Math.min(1, (A * A + D * D - B * B) / (2 * A * D)))) + Math.atan2(dy, flat);
       const kr = Math.cos(ang) * A, ky = Math.sin(ang) * A;
       const knee = this.k.set(hipX + (dx / flat) * kr, hipY + ky, hipZ + (dz / flat) * kr);
-      l.femur.position.set((hipX + knee.x) / 2, (hipY + knee.y) / 2, (hipZ + knee.z) / 2);
-      aimQuat(l.femur.quaternion, knee.x - hipX, knee.y - hipY, knee.z - hipZ);
-      l.tibia.position.set((fx + knee.x) / 2, (fy + knee.y) / 2, (fz + knee.z) / 2);
-      aimQuat(l.tibia.quaternion, fx - knee.x, fy - knee.y, fz - knee.z);
+      this.femurs.pos[i].set((hipX + knee.x) / 2, (hipY + knee.y) / 2, (hipZ + knee.z) / 2);
+      aimQuat(this.femurs.quat[i], knee.x - hipX, knee.y - hipY, knee.z - hipZ);
+      this.tibias.pos[i].set((fx + knee.x) / 2, (fy + knee.y) / 2, (fz + knee.z) / 2);
+      aimQuat(this.tibias.quat[i], fx - knee.x, fy - knee.y, fz - knee.z);
       // Hydraulic rod from the hull to a third of the way down the shin.
       const v = this.v.set(knee.x + (fx - knee.x) * 0.34 - hipX * 0.92, knee.y + (fy - knee.y) * 0.34 - 0.36, knee.z + (fz - knee.z) * 0.34 - hipZ * 0.92);
       const len = v.length();
-      l.rod.position.set(hipX * 0.92 + v.x / 2, 0.36 + v.y / 2, hipZ * 0.92 + v.z / 2);
-      l.rod.scale.set(1, 1, len);
-      aimQuat(l.rod.quaternion, v.x, v.y, v.z);
+      this.rods.pos[i].set(hipX * 0.92 + v.x / 2, 0.36 + v.y / 2, hipZ * 0.92 + v.z / 2);
+      this.rods.scl[i].z = len;
+      aimQuat(this.rods.quat[i], v.x, v.y, v.z);
     });
+    this.femurs.flush();
+    this.tibias.flush();
+    this.rods.flush();
     this.body.rotation.y = this.yaw;
     this.body.rotation.z = Math.max(-0.1, Math.min(0.1, sway * 0.12));
     this.body.rotation.x = wind ? -0.1 : dash ? 0.12 : Math.sin(t * 2.2) * 0.015;
@@ -256,7 +256,8 @@ export class Colossus extends BossModel {
       q.barrel.position.z = q.kick * 0.22;
       q.barrel.userData.glow *= 0.6 + (aim ? 1.6 : 0) + q.kick * 4;
     }
-    this.flaps.forEach((m, i) => (m.rotation.x = -0.12 - this.heat * 1.1 - Math.max(0, Math.sin(t * 3 + i)) * 0.1 * (1 + this.heat * 2)));
+    this.flaps.quat.forEach((q, i) => q.setFromEuler(_e.set(-0.12 - this.heat * 1.1 - Math.max(0, Math.sin(t * 3 + i)) * 0.1 * (1 + this.heat * 2), (i / 6) * Math.PI * 2 + Math.PI, 0, 'YXZ')));
+    this.flaps.flush();
 
     this.lane.visible = wind;
     if (wind) {
@@ -268,8 +269,8 @@ export class Colossus extends BossModel {
     }
   }
 
-  override kill(): void {
+  override kill(last?: boolean): void {
     this.lane.visible = false;
-    super.kill();
+    super.kill(last);
   }
 }

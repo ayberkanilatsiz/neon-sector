@@ -4,15 +4,18 @@ import {
   VERSUS_FILL, VERSUS_SECONDS,
 } from './constants.ts';
 import { Grid, MOVE_CANCEL, MOVE_CLOSE, MOVE_CUT, bumped, idx, moverX, moverY, stepMove } from './grid.ts';
-import { LEVELS, type LevelDef } from './levels.ts';
+import { LEVELS, lineup, type LevelDef } from './levels.ts';
 import { Rng, datan2, dcos, dsin, turnTowards } from './math.ts';
-import { createBoss, updateBoss } from './bosses.ts';
+import { createBoss, updateBosses } from './bosses.ts';
+import { DIFFICULTIES, ESCORT_SCALE, GUARDIAN_BONUS, type Difficulty, type DifficultyDef } from './difficulty.ts';
 import {
-  DX, DY, EnemyKind, Phase, PowerKind, ShotKind,
+  BossKind, DX, DY, EnemyKind, Phase, PowerKind, ShotKind,
   type Boss, type EnemyState, type Mode, type PlayerState, type PowerState, type ShotState, type SimEvent,
 } from './types.ts';
 
-const reach = new Uint8Array(GRID_N);
+/** Working maps of the space a guardian can reach. */
+let reach = new Uint8Array(GRID_N);
+let other = new Uint8Array(GRID_N);
 
 const START: [number, number, number][] = [
   [GRID_W >> 1, GRID_H - 1, 1],
@@ -26,6 +29,7 @@ export interface WorldOptions {
   seed: number;
   players: { slot: number; name: string }[];
   level?: number;
+  difficulty?: Difficulty;
 }
 
 /**
@@ -35,6 +39,7 @@ export interface WorldOptions {
  */
 export class World {
   readonly mode: Mode;
+  readonly difficulty: Difficulty;
   readonly rng: Rng;
   readonly grid = new Grid();
   tick = 0;
@@ -46,8 +51,9 @@ export class World {
   enemies: EnemyState[] = [];
   shots: ShotState[] = [];
   powers: PowerState[] = [];
-  boss: Boss;
-  /** Captured fraction. Frozen at its winning value once the boss falls. */
+  /** The sector's own guardian first, then its escorts. */
+  bosses: Boss[] = [];
+  /** Captured fraction. Frozen at its winning value once the last guardian falls. */
   pct = 0;
   freeze = 0;
   matchTicks = 0;
@@ -59,9 +65,12 @@ export class World {
   private powerT = 0;
   private lastHitBy = [-1, -1, -1, -1];
   private finisher = 0;
+  /** The guardian whose fall ended the sector. */
+  private finale: Boss | null = null;
 
   constructor(opts: WorldOptions) {
     this.mode = opts.mode;
+    this.difficulty = opts.difficulty ?? 0;
     this.rng = new Rng(opts.seed);
     for (let i = 0; i < MAX_PLAYERS; i++) this.players.push(makePlayer(i));
     for (let i = 0; i < MAX_ENEMIES; i++) {
@@ -75,16 +84,26 @@ export class World {
       this.players[p.slot].active = true;
       this.players[p.slot].name = p.name;
     }
-    this.boss = createBoss(LEVELS[0].boss);
     this.startLevel(opts.level ?? 0);
   }
 
   get def(): LevelDef {
     return LEVELS[this.level];
   }
-  /** Difficulty multiplier of the current level and loop. */
+  get rules(): DifficultyDef {
+    return DIFFICULTIES[this.difficulty];
+  }
+  /** Speed multiplier of the current level, loop and difficulty. */
   get pace(): number {
-    return this.def.pace * (1 + this.loop * 0.18) * (this.mode === 'versus' ? 0.9 : 1);
+    return this.def.pace * (1 + this.loop * 0.18) * (this.mode === 'versus' ? 0.9 : 1) * this.rules.pace;
+  }
+  /** The guardian in charge: the sector's own, or the first escort left once it has fallen. */
+  get boss(): Boss {
+    return this.bosses.find((b) => b.alive) ?? this.bosses[0];
+  }
+  /** Minions kept alive at once. */
+  private get swarm(): number {
+    return this.def.count + this.rules.minions;
   }
   /** 0 at the start of a level, 1 when the target is reached. */
   get progress(): number {
@@ -107,15 +126,12 @@ export class World {
     this.freeze = 0;
     this.levelTicks = 0;
     this.matchTicks = this.mode === 'versus' ? VERSUS_SECONDS * TICK_RATE : 0;
-    this.reinforceT = this.def.reinforce * TICK_RATE;
+    this.reinforceT = Math.round(this.def.reinforce * this.rules.reinforce * TICK_RATE);
     this.powerT = 10 * TICK_RATE;
     for (const e of this.enemies) e.active = false;
     for (const s of this.shots) s.active = false;
     for (const p of this.powers) p.active = false;
-    this.boss = createBoss(this.def.boss);
-    this.boss.x = GRID_W / 2;
-    this.boss.y = GRID_H / 2;
-    this.boss.a = this.rng.range(0, 6.28);
+    this.placeGuardians();
     for (const p of this.players) {
       if (!p.active) continue;
       const [x, y, f] = START[p.slot];
@@ -137,18 +153,35 @@ export class World {
       p.laserT = 0;
       p.cells = 0;
     }
-    for (let i = 0; i < this.def.count; i++) {
-      const a = (i / this.def.count) * 6.283 + this.rng.range(0, 1);
-      this.spawnEnemy(this.def.minions[i % this.def.minions.length], this.boss.x + dcos(a) * 18, this.boss.y + dsin(a) * 14, a);
+    const own = this.bosses[0], n = this.swarm;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * 6.283 + this.rng.range(0, 1);
+      this.spawnEnemy(this.def.minions[i % this.def.minions.length], own.x + dcos(a) * 18, own.y + dsin(a) * 14, a);
     }
-    if (this.def.boss === 4) {
+    if (own.kind === BossKind.Overlord) {
       for (let i = 0; i < 4; i++) {
-        const e = this.spawnEnemy(EnemyKind.Drone, this.boss.x, this.boss.y, 0);
+        const e = this.spawnEnemy(EnemyKind.Drone, own.x, own.y, 0);
         if (e) e.orbit = i;
       }
     }
     for (let i = 0; i < 4; i++) this.spawnPower();
     this.events.push({ t: 'level', level }, { t: 'phase', phase: this.phase, level });
+  }
+
+  /** The sector's guardian holds the centre; escorts flank it, clear of every starting border. */
+  private placeGuardians(): void {
+    const [own, ...escorts] = lineup(this.level, this.difficulty);
+    this.bosses = [createBoss(own, 0, GRID_W / 2, GRID_H / 2)];
+    this.bosses[0].a = this.rng.range(0, 6.28);
+    if (!escorts.length) return;
+    const side = this.rng.sign();
+    for (let i = 1; i <= escorts.length; i++) {
+      const b = createBoss(escorts[i - 1], i, GRID_W / 2 + (i === 1 ? side : -side) * 40, GRID_H / 2, ESCORT_SCALE);
+      b.a = this.rng.range(0, 6.28);
+      // Staggered, so the opening seconds do not bring every first attack at once.
+      b.left += i * 70;
+      this.bosses.push(b);
+    }
   }
 
   setInput(slot: number, a: number, b: number, cut: boolean): void {
@@ -208,7 +241,7 @@ export class World {
 
     if (this.freeze > 0) this.freeze--;
     else {
-      updateBoss(this);
+      updateBosses(this);
       for (const e of this.enemies) if (e.active) this.updateEnemy(e);
       this.reinforce();
     }
@@ -399,10 +432,9 @@ export class World {
     p.cutting = false;
     p.spark = -1;
 
-    // Whatever stays connected to the boss stays hostile; everything else is sealed off.
-    const seed = g.nearest(this.boss.x, this.boss.y, (i) => g.owner[i] === EMPTY);
-    if (seed >= 0) g.flood(seed, reach);
-    else reach.fill(0);
+    // Whatever a guardian can still reach stays hostile; everything else is sealed off. When
+    // the cut runs between guardians the largest part stays, and those outside it are caught.
+    const caught = this.surround();
 
     let cells = trailLen;
     const lost: PlayerState[] = [];
@@ -431,6 +463,7 @@ export class World {
     p.score += score;
     this.events.push({ t: 'capture', p: p.slot, x: p.cx, y: p.cy, cells, gain, pct: this.pct, score, trail: trailLen });
 
+    for (const b of caught) this.fell(b, p.slot, GUARDIAN_BONUS, false);
     let chain = 0;
     for (const e of this.enemies) {
       if (!e.active || g.ownerAt(e.x, e.y) === EMPTY || e.orbit >= 0) continue;
@@ -449,18 +482,43 @@ export class World {
     if (this.mode !== 'versus' && this.pct >= this.target) this.win(p);
   }
 
+  /** Leave the hostile space that survives a cut in `reach`. Returns the guardians outside it. */
+  private surround(): Boss[] {
+    const g = this.grid;
+    const live = this.bosses.filter((b) => b.alive);
+    const seeds = live.map((b) => g.nearest(b.x, b.y, (i) => g.owner[i] === EMPTY));
+    let size = 0;
+    reach.fill(0);
+    for (const seed of seeds) {
+      if (seed < 0 || reach[seed]) continue;
+      const n = g.flood(seed, other);
+      if (n <= size) continue;
+      size = n;
+      [reach, other] = [other, reach];
+    }
+    return live.filter((_, i) => seeds[i] >= 0 && !reach[seeds[i]]);
+  }
+
+  private fell(b: Boss, by: number, bonus: number, last: boolean): void {
+    b.alive = false;
+    b.field = 0;
+    if (bonus) this.players[by].score += bonus;
+    // The Overlord's drones lose their anchor and fly on by themselves.
+    if (b.kind === BossKind.Overlord) for (const e of this.enemies) if (e.active && e.orbit >= 0) this.release(e);
+    this.events.push({ t: 'bossDie', i: b.slot, x: b.x, y: b.y, p: by, bonus, last });
+  }
+
   private win(p: PlayerState): void {
     const over = Math.max(0, this.pct - this.target);
     p.score += Math.round((over * 60000) / 10) * 10 + 5000 * (this.level + 1);
-    this.endBoss(p.slot);
+    this.endBosses(p.slot);
     this.setPhase(Phase.Clear);
   }
 
-  private endBoss(by: number): void {
-    const b = this.boss;
-    b.alive = false;
-    this.events.push({ t: 'bossDie', x: b.x, y: b.y, p: by });
+  private endBosses(by: number): void {
     for (const e of this.enemies) if (e.active) this.destroyEnemy(e, -1, 0);
+    this.finale = this.boss;
+    for (const b of this.bosses) if (b.alive) this.fell(b, by, 0, b === this.finale);
     for (const s of this.shots) if (s.active) this.killShot(s);
     for (const w of this.powers) w.active = false;
     for (const o of this.players) {
@@ -486,7 +544,7 @@ export class World {
       }
     }
     g.rebuild();
-    this.events.push({ t: 'capture', p: this.finisher, x: this.boss.x, y: this.boss.y, cells, gain: 0, pct: this.pct, score: 0, trail: 0 });
+    this.events.push({ t: 'capture', p: this.finisher, x: this.finale!.x, y: this.finale!.y, cells, gain: 0, pct: this.pct, score: 0, trail: 0 });
   }
 
   private checkVersus(): void {
@@ -499,7 +557,7 @@ export class World {
       (live.length === 1 && live[0].slot === best);
     if (!done) return;
     this.winner = best;
-    this.endBoss(best);
+    this.endBosses(best);
     this.setPhase(Phase.Over);
   }
 
@@ -595,10 +653,17 @@ export class World {
     this.events.push({ t: 'enemyDie', id: e.id, kind: e.kind, x: e.x, y: e.y, p: by });
   }
 
+  /** Let go of a drone that was circling the Overlord. */
+  release(e: EnemyState): void {
+    e.orbit = -1;
+    e.vx = dcos(e.a) * 14;
+    e.vy = dsin(e.a) * 14;
+  }
+
   private updateEnemy(e: EnemyState): void {
     e.t++;
     if (e.orbit >= 0) {
-      const b = this.boss;
+      const b = this.bosses[0];
       const a = b.a * 0.6 + e.orbit * (6.283185 / 4);
       const rad = b.r + 4.2;
       e.x = b.x + dcos(a) * rad;
@@ -623,12 +688,13 @@ export class World {
 
   private reinforce(): void {
     if (--this.reinforceT > 0) return;
-    this.reinforceT = Math.round((this.def.reinforce / this.pace) * TICK_RATE);
+    this.reinforceT = Math.round(((this.def.reinforce * this.rules.reinforce) / this.pace) * TICK_RATE);
     let n = 0;
     for (const e of this.enemies) if (e.active && e.orbit < 0) n++;
-    if (n >= this.def.count || this.progress > 0.92) return;
+    if (n >= this.swarm || this.progress > 0.92) return;
     const kinds = this.def.minions;
-    this.spawnEnemy(kinds[this.rng.int(kinds.length)], this.boss.x, this.boss.y, this.rng.range(0, 6.283));
+    const b = this.boss;
+    this.spawnEnemy(kinds[this.rng.int(kinds.length)], b.x, b.y, this.rng.range(0, 6.283));
   }
 
   /** Closest living ship, optionally only those exposed outside the border. */
@@ -736,11 +802,11 @@ export class World {
           this.killShot(s);
           break;
         }
-        const b = this.boss;
-        if (s.active && (b.x - s.x) ** 2 + (b.y - s.y) ** 2 < b.r * b.r) {
+        for (const b of this.bosses) {
+          if (!s.active || !b.alive || (b.x - s.x) ** 2 + (b.y - s.y) ** 2 >= b.r * b.r) continue;
           b.stun = 30;
           this.players[s.owner].score += 50;
-          this.events.push({ t: 'bossHit', x: s.x, y: s.y });
+          this.events.push({ t: 'bossHit', i: b.slot, x: s.x, y: s.y });
           this.killShot(s);
         }
       } else if (this.hazard(s.x, s.y, s.r)) this.killShot(s);
@@ -758,8 +824,7 @@ export class World {
     for (const p of this.players) mix(p.cx * 1000 + p.cy), mix(p.score), mix(p.lives), mix(p.prog * 1e6), mix(p.trail.length);
     for (const e of this.enemies) if (e.active) mix(e.x * 1e5), mix(e.y * 1e5);
     for (const s of this.shots) if (s.active) mix(s.x * 1e5), mix(s.y * 1e5);
-    mix(this.boss.x * 1e5);
-    mix(this.boss.y * 1e5);
+    for (const b of this.bosses) mix(b.x * 1e5), mix(b.y * 1e5);
     mix(this.rng.state);
     return h >>> 0;
   }

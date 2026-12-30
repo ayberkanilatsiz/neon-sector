@@ -1,4 +1,5 @@
 import { TICK_RATE } from '../../shared/constants.ts';
+import type { Difficulty } from '../../shared/difficulty.ts';
 import { LEVELS } from '../../shared/levels.ts';
 import { cleanName, type Lobby } from '../../shared/net.ts';
 import { Phase, type SimEvent } from '../../shared/types.ts';
@@ -54,11 +55,16 @@ export class App {
     this.screens = new Screens(ui, this.nav, {
       single: (level) => void this.startSolo(level),
       ship: (slot) => this.stage.showcase.select(slot),
-      quick: async (mode) => this.enterLobby(await this.connect().quick(mode, this.pilot)),
-      create: async (mode) => this.enterLobby(await this.connect().create(mode, this.pilot)),
+      quick: async (mode) => this.enterLobby(await this.connect().quick(mode, this.me.difficulty, this.pilot)),
+      create: async (mode) => this.enterLobby(await this.connect().create(mode, this.me.difficulty, this.pilot)),
       join: async (code) => this.enterLobby(await this.connect().join(code, this.pilot)),
       ready: (v) => this.link?.ready(v),
       bay: (slot) => this.link?.pick(slot),
+      roomDifficulty: (d) => {
+        this.me.difficulty = d;
+        saveProfile(this.me);
+        this.link?.setDifficulty(d);
+      },
       leaveRoom: () => {
         const mode = this.link?.lobby?.mode ?? 'coop';
         this.link?.leave();
@@ -68,6 +74,11 @@ export class App {
       },
       resume: () => this.resume(),
       restart: () => void this.startSolo(this.session.view.phase === Phase.Victory ? 0 : this.sector),
+      harder: () => {
+        this.me.difficulty = (this.session.view.difficulty + 1) as Difficulty;
+        saveProfile(this.me);
+        void this.startSolo(0);
+      },
       quit: () => void this.quit(),
       settings: (key) => this.applySetting(key),
       profile: () => saveProfile(this.me),
@@ -126,12 +137,13 @@ export class App {
     const bot = new Autopilot(slot, Math.random);
     s.driver = (w, out) => bot.drive(w, out);
     s.skip();
+    this.stage.recast();
     return s;
   }
 
   private async startSolo(level: number): Promise<void> {
     if (this.loading) return;
-    const s = new LocalSession({ mode: 'single', seed: 1 + Math.floor(Math.random() * 1e9), level, players: [{ slot: this.me.ship, name: this.pilot }] });
+    const s = new LocalSession({ mode: 'single', difficulty: this.me.difficulty, seed: 1 + Math.floor(Math.random() * 1e9), level, players: [{ slot: this.me.ship, name: this.pilot }] });
     await this.begin(s, 'solo', level);
   }
 
@@ -167,7 +179,7 @@ export class App {
     }
     swap();
     this.sector = level;
-    await this.stage.setLevel(level);
+    await this.stage.setLevel(level, this.session.view.difficulty);
     const v = this.session.view;
     const final = v.mode === 'single' && level === LEVELS.length - 1;
     const total = v.mode === 'single' ? (final ? 7 : 5) : 5;
@@ -223,11 +235,13 @@ export class App {
     this.touch.show(false);
     this.hud.root.hidden = true;
     this.where = 'title';
+    // The match behind the title is always an Easy one in the first sector.
+    const redress = this.sector !== 0 || this.session.view.difficulty !== 0;
     this.session.dispose();
     this.session = this.demo();
     this.stage.clear();
     this.sound.setTrack(5);
-    if (this.sector !== 0) {
+    if (redress) {
       this.loading = true;
       this.curtain.classList.remove('off');
       await new Promise((r) => setTimeout(r, 340));
@@ -259,7 +273,7 @@ export class App {
     l.onLobby = (b) => this.onLobby(b);
     l.onStart = (q) => {
       const lobby = l.lobby!;
-      const s = new NetSession(l, lobby.mode, q.slot, q.level, lobby.players);
+      const s = new NetSession(l, lobby.mode, q.slot, q.level, q.difficulty, lobby.players);
       void this.begin(s, 'match', q.level);
     };
     l.onLost = (why) => void this.lost(why);
@@ -360,7 +374,7 @@ export class App {
       }
       if (e.level !== this.sector) {
         if (this.where === 'solo') {
-          this.me.reached = Math.max(this.me.reached, e.level);
+          this.me.reached[v.difficulty] = Math.max(this.me.reached[v.difficulty], e.level);
           saveProfile(this.me);
         }
         void this.dress(e.level, true, () => this.stage.clear());
@@ -435,10 +449,10 @@ export class App {
 
   private finish(): void {
     const v = this.session.view;
-    const score = v.players[v.self].score;
-    const record = score > this.me.best;
-    if (record) this.me.best = score;
-    if (v.phase === Phase.Victory) this.me.reached = LEVELS.length - 1;
+    const score = v.players[v.self].score, d = v.difficulty;
+    const record = score > this.me.best[d];
+    if (record) this.me.best[d] = score;
+    if (v.phase === Phase.Victory) this.me.reached[d] = LEVELS.length - 1;
     saveProfile(this.me);
     this.touch.show(false);
     this.screens.openResult(v, record);

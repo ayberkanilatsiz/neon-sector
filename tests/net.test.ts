@@ -6,6 +6,7 @@ import { Server } from 'socket.io';
 import { Link, NetSession } from '../client/src/game/net.ts';
 import { hostRooms } from '../server/rooms.ts';
 import { DT, TICKS } from '../shared/constants.ts';
+import { DIFFICULTIES, type Difficulty } from '../shared/difficulty.ts';
 import { moverX, moverY } from '../shared/grid.ts';
 import { decodeSnapshot, encodeSnapshot, expandCorners } from '../shared/net.ts';
 import { Phase, type Input, type SimEvent } from '../shared/types.ts';
@@ -56,7 +57,7 @@ class Client {
   constructor(latency = 0) {
     clients.push(this);
     this.link.onStart = (q) => {
-      this.session = new NetSession(this.link, this.link.lobby!.mode, q.slot, q.level, this.link.lobby!.players);
+      this.session = new NetSession(this.link, this.link.lobby!.mode, q.slot, q.level, q.difficulty, this.link.lobby!.players);
       if (latency) {
         const into = this.link.onSnapshot;
         this.link.onSnapshot = (d, e) => void setTimeout(() => into(d, e), latency / 2);
@@ -82,9 +83,9 @@ class Client {
 }
 
 /** Launch a two-player match and empty the arena of anything that could interfere. */
-async function match(mode: 'coop' | 'versus', latency: number) {
+async function match(mode: 'coop' | 'versus', latency: number, difficulty: Difficulty = 0) {
   const a = new Client(latency), b = new Client();
-  const lobby = await a.link.create(mode, 'ALPHA');
+  const lobby = await a.link.create(mode, difficulty, 'ALPHA');
   await b.link.join(lobby.code.toLowerCase(), 'BETA');
   a.link.ready(true);
   b.link.ready(true);
@@ -103,7 +104,7 @@ async function match(mode: 'coop' | 'versus', latency: number) {
 }
 
 test('snapshot survives the wire', () => {
-  const w = new World({ mode: 'coop', seed: 9, level: 3, players: [{ slot: 0, name: 'A' }, { slot: 2, name: 'B' }] });
+  const w = new World({ mode: 'coop', difficulty: 2, seed: 9, level: 3, players: [{ slot: 0, name: 'A' }, { slot: 2, name: 'B' }] });
   w.skip();
   let r = 1;
   const rand = () => (r = (r * 16807) % 2147483647) / 2147483647;
@@ -125,8 +126,12 @@ test('snapshot survives the wire', () => {
       }
     }
     assert.equal(s.enemies.length, w.enemies.filter((e) => e.active).length);
-    assert.equal(s.boss.segs, w.boss.segs);
-    assert.ok(Math.abs(s.boss.x - w.boss.x) < 0.01);
+    assert.equal(s.bosses.length, 3);
+    s.bosses.forEach((b, k) => {
+      const o = w.bosses[k];
+      assert.deepEqual([b.kind, b.alive, b.state, b.segs, b.segX.length], [o.kind, o.alive, o.state, o.segs, o.segs]);
+      assert.ok(Math.abs(b.x - o.x) < 0.01 && Math.abs(b.y - o.y) < 0.01 && Math.abs(b.r0 - o.r0) < 0.01);
+    });
   }
   assert.ok(cuts > 5, 'the run exercised open trails');
 });
@@ -134,7 +139,7 @@ test('snapshot survives the wire', () => {
 test('a lobby refuses what it should', async () => {
   const a = connect(), b = connect();
   await assert.rejects(a.join('ZZZZ', 'X'), /NO ROOM/);
-  const l = await a.create('versus', '<b>HACKER NAME THAT IS LONG</b>');
+  const l = await a.create('versus', 0, '<b>HACKER NAME THAT IS LONG</b>');
   assert.equal(l.players[0].name, 'bHACKER NAME');
   await b.join(l.code, '');
   assert.equal(b.lobby!.players[1].name, 'PILOT');
@@ -143,6 +148,34 @@ test('a lobby refuses what it should', async () => {
   await until(() => b.slot === 3, 1000, 'ship change');
   for (let i = 0; i < 2; i++) await connect().join(l.code, 'C' + i);
   await assert.rejects(connect().join(l.code, 'E'), /FULL/);
+});
+
+test('the host picks the difficulty, and everyone plays it', async () => {
+  const a = new Client(), b = new Client();
+  const lobby = await a.link.create('coop', 1, 'ALPHA');
+  await b.link.join(lobby.code, 'BETA');
+  assert.equal(b.link.lobby!.difficulty, 1);
+  b.link.setDifficulty(0); // a guest has no say
+  a.link.ready(true);
+  await until(() => b.link.lobby!.players[0].ready, 1000, 'ready');
+  assert.equal(b.link.lobby!.difficulty, 1);
+  a.link.setDifficulty(9 as Difficulty);
+  await until(() => b.link.lobby!.difficulty === 0, 1000, 'nonsense falls back to Easy');
+  assert.equal(b.link.lobby!.players[0].ready, false); // nobody starts something they did not agree to
+  a.link.setDifficulty(2);
+  a.link.ready(true);
+  b.link.ready(true);
+  await until(() => !!a.session && !!b.session, 5000, 'launch');
+  const w = host.rooms.get(lobby.code)!.world!;
+  assert.equal(w.bosses.length, DIFFICULTIES[2].guardians);
+  assert.equal(b.session!.view.difficulty, 2);
+  w.phaseT = w.introTicks - 20;
+  await until(() => b.session!.view.phase === Phase.Play, 3000, 'play');
+  const v = b.session!.view;
+  assert.deepEqual(v.bosses.map((o) => o.active && o.alive), [true, true, true]);
+  for (const o of w.bosses) assert.ok(Math.hypot(v.bosses[o.slot].x - o.x, v.bosses[o.slot].y - o.y) < 4, `guardian ${o.slot} is where the server has it`);
+  a.stop();
+  b.stop();
 });
 
 test('co-op: predicted ship, shared territory, 120 ms of latency', async () => {
