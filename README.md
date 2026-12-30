@@ -126,9 +126,40 @@ All four handle the same, so pick the one you like.
 
 ![The Nebula sector: a third of the ground captured, with the Abyss guarding the rest](docs/nebula.jpg)
 
-## Under the hood
+## The simulation
 
-The simulation is deterministic, runs at a fixed 60 steps a second and knows nothing about rendering. The server, the client and the tests all use the same one.
+All the rules live in [`shared`](shared) and know nothing about rendering. The browser, the server and the tests run the same code.
+
+**The field.** A sector is a grid of 168 × 96 cells, and the 15,604 inside its outer ring can be captured. Ships move from cell to cell and turn only at cell centres, so a line is exact at any frame rate. Guardians, minions and shots move freely across the grid.
+
+**A step.** The world advances in fixed steps, 60 a second. Each one moves the ships first, then guardians, minions, shots, sparks and canisters. Between steps the picture is interpolated, so a 120 Hz screen stays smooth without changing the match.
+
+**Closing a line.** The game floods the open ground from every guardian still alive. Ground no flood reaches is captured. If the floods end up in separate areas, the largest stays hostile and the guardians in the others are destroyed. Hostile ground is therefore always one connected area.
+
+**Risk and reward.** A ship flies at 27 cells a second and a spark at 45. One that starts 20 cells behind you catches up after 30 more, so what matters is where your line was touched and how close home is. Points grow faster than the area: a 1 % cut is worth 120, a 10 % cut 3,000. Captures refill the shield too.
+
+**Guardians.** They speed up and shrink as their ground disappears. On Medium and Hard they take turns to attack.
+
+**Same seed, same match.** Every random choice comes from one seeded generator, and the simulation has its own sine, cosine and arctangent, because browsers may round theirs differently. The tests fly 35 line-ups of mode, difficulty and sector twice, for up to 90 seconds each, and both runs must end in exactly the same state.
+
+**Online.** The server runs the match and sends 30 snapshots a second, about 180 to 330 bytes each. The territory map, around 2 KB, is added only when it changes. Your own ship is predicted with the server's movement code and corrected by replaying the inputs it has not confirmed yet. Other ships are shown a few steps in the past, and hostiles are moved ahead to the moment your input arrives, so what you dodge on screen is what the server checks.
+
+### Measuring difficulty
+
+The autopilot that plays behind the title screen also stands in for a player. It plans rectangular cuts, looks up to two and a half seconds ahead and turns back when something will cross its line. This is how often it cleared each sector with three ships, over 48 matches per cell and 720 in total:
+
+| Sector | Easy | Medium | Hard |
+| --- | :---: | :---: | :---: |
+| 1. Orbital Station | 94 % | 83 % | 63 % |
+| 2. Nebula | 100 % | 81 % | 71 % |
+| 3. Asteroid Field | 98 % | 98 % | 63 % |
+| 4. Solar Storm | 85 % | 63 % | 40 % |
+| 5. Black Hole | 56 % | 40 % | 17 % |
+
+These numbers compare sectors and difficulties with each other. They do not predict how a person will do.
+One step takes under 20 microseconds on an Apple M3 Max, autopilot included, and three guardians cost about the same as one.
+
+## Under the hood
 
 | Path | Contents |
 | --- | --- |
@@ -142,7 +173,7 @@ The simulation is deterministic, runs at a fixed 60 steps a second and knows not
 
 Good places to start tinkering: speeds and timers in [`shared/constants.ts`](shared/constants.ts), sectors in [`shared/levels.ts`](shared/levels.ts), difficulty in [`shared/difficulty.ts`](shared/difficulty.ts), guardian attacks in [`shared/bosses.ts`](shared/bosses.ts).
 
-- Snapshots go out 30 times a second. Particles stay on each player's own machine.
+- Particles are never sent over the network. Each player's own machine makes them.
 - Guardians share one pool of lights and draw their repeated parts in single calls, so three of them run about as fast as one.
 - Captured ground is drawn from the simulation's own grid, so what you see is what counts.
 - **Auto** quality lowers the resolution first and the preset only after that.

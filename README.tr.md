@@ -128,9 +128,40 @@ Dördü de aynı şekilde uçar, beğendiğini seç.
 
 ![Nebula sektörü: alanın üçte biri alınmış, kalanını Abyss koruyor](docs/nebula.jpg)
 
-## Kaputun altında
+## Simülasyon
 
-Simülasyon belirlenimcidir, saniyede sabit 60 adımla çalışır ve çizimden habersizdir. Sunucu, istemci ve testler aynı simülasyonu kullanır.
+Bütün kurallar [`shared`](shared) klasöründedir ve çizimden habersizdir. Tarayıcı, sunucu ve testler aynı kodu çalıştırır.
+
+**Alan.** Sektör 168 × 96 hücrelik bir ızgaradır, dış halkanın içindeki 15.604 hücre alınabilir. Gemiler hücreden hücreye gider ve yalnızca hücre merkezinde döner. Bu yüzden çizgi her kare hızında aynı çıkar. Muhafızlar, küçük düşmanlar ve atışlar ızgara üzerinde serbestçe hareket eder.
+
+**Adım.** Dünya saniyede 60 sabit adımla ilerler. Her adımda önce gemiler, sonra muhafızlar, küçük düşmanlar, atışlar, kıvılcımlar ve kapsüller işlenir. Adımların arasındaki görüntü ara değerlemeyle doldurulur. Böylece 120 Hz ekranda görüntü akıcı olur, maç değişmez.
+
+**Çizgiyi kapatmak.** Oyun, yaşayan her muhafızdan başlayarak açık alanı doldurur. Hiçbirinin ulaşamadığı yer senin olur. Muhafızlar ayrı parçalarda kalmışsa en büyük parça düşmanda kalır, diğer parçalardaki muhafızlar yok olur. Yani düşman bölgesi her zaman tek parçadır.
+
+**Risk ve kazanç.** Gemi saniyede 27, kıvılcım 45 hücre ilerler. 20 hücre arkanda başlayan bir kıvılcım, sen 30 hücre daha gidince yetişir. Yani çizgine nereden değildiği ve sınıra ne kadar kaldığı belirleyicidir. Puan alandan daha hızlı büyür: % 1'lik kesik 120, % 10'luk kesik 3.000 puandır. Aldığın alan kalkanını da doldurur.
+
+**Muhafızlar.** Alanları azaldıkça hızlanır ve küçülürler. Medium ve Hard'da sırayla saldırırlar.
+
+**Aynı tohum, aynı maç.** Rastgele her seçim tek bir tohumlu üreteçten gelir. Tarayıcılar sinüs, kosinüs ve arktanjantı farklı yuvarlayabildiği için simülasyon kendi hesabını kullanır. Testler 35 ayrı mod, zorluk ve sektör birleşimini en çok 90'ar saniye, ikişer kez oynatır. İki maçın da tıpatıp aynı durumda bitmesi gerekir.
+
+**Çevrimiçi.** Maçı sunucu yürütür ve saniyede 30 anlık görüntü yollar. Her biri ortalama 180–330 bayttır. Yaklaşık 2 KB tutan bölge haritası yalnızca değiştiğinde eklenir. Kendi gemin, sunucudaki hareket koduyla önceden hesaplanır ve henüz onaylanmamış girdiler yeniden oynatılarak düzeltilir. Diğer gemiler birkaç adım geriden gösterilir. Düşmanlar ise girdinin sunucuya varacağı ana ilerletilir. Yani ekranda kaçtığın şey, sunucunun denetlediği şeydir.
+
+### Zorluk nasıl ölçüldü
+
+Açılış ekranının arkasında oynayan otomatik pilot, ölçümde oyuncunun yerini tutar. Dikdörtgen kesikler planlar, en çok iki buçuk saniye ileriye bakar ve çizgisini bir şey kesecekse geri döner. Tablo, üç gemiyle her sektörü ne sıklıkla geçtiğini gösterir. Her hücre 48 maçtır, toplam 720 maç oynandı:
+
+| Sektör | Easy | Medium | Hard |
+| --- | :---: | :---: | :---: |
+| 1. Orbital Station | % 94 | % 83 | % 63 |
+| 2. Nebula | % 100 | % 81 | % 71 |
+| 3. Asteroid Field | % 98 | % 98 | % 63 |
+| 4. Solar Storm | % 85 | % 63 | % 40 |
+| 5. Black Hole | % 56 | % 40 | % 17 |
+
+Bu sayılar sektörleri ve zorlukları birbiriyle karşılaştırmak içindir, bir insanın ne kadar başarılı olacağını söylemez.
+Bir adım, otomatik pilot dâhil, Apple M3 Max'te 20 mikrosaniyeden kısa sürer. Üç muhafızın maliyeti bir muhafızınkine yakındır.
+
+## Kaputun altında
 
 | Yol | İçerik |
 | --- | --- |
@@ -144,7 +175,7 @@ Simülasyon belirlenimcidir, saniyede sabit 60 adımla çalışır ve çizimden 
 
 Kurcalamaya başlamak için iyi yerler: hızlar ve süreler [`shared/constants.ts`](shared/constants.ts), sektörler [`shared/levels.ts`](shared/levels.ts), zorluk [`shared/difficulty.ts`](shared/difficulty.ts), muhafız saldırıları [`shared/bosses.ts`](shared/bosses.ts).
 
-- Sunucu saniyede 30 anlık görüntü yollar. Parçacıklar her oyuncunun kendi bilgisayarında kalır.
+- Parçacıklar ağdan hiç gönderilmez, her oyuncunun kendi bilgisayarında üretilir.
 - Muhafızlar ortak bir ışık havuzu kullanır, tekrar eden parçaları tek çağrıda çizilir. Üç muhafız bu yüzden neredeyse bir muhafız kadar hızlı çalışır.
 - Alınan zemin doğrudan simülasyonun ızgarasından çizilir. Yani ekranda gördüğün neyse sayılan da odur.
 - **Auto** kalite önce çözünürlüğü, ancak ondan sonra kalite düzeyini düşürür.
